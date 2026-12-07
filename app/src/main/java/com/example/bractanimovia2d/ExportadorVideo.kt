@@ -1,33 +1,33 @@
-
-
-
-
-
-
-
-
 package com.example.bractanimovia2d
 
 import android.graphics.Bitmap
+import android.media.*
+import android.content.Context
+import android.content.ContentValues
+import android.provider.MediaStore
+import android.os.SystemClock
+import android.net.Uri
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CancellationException
+import org.json.JSONObject
 
-/** MP4 H.264 sin dependencias externas. Un bitmap reutilizado y búferes YUV por filas. */
 internal object CodificadorVideoBract {
-    private fun comprobar(c: java.util.concurrent.atomic.AtomicBoolean) {
-        if(c.get()) throw java.util.concurrent.CancellationException()
+    private fun comprobar(c: AtomicBoolean) {
+        if(c.get()) throw CancellationException()
     }
-    // BT.709, rango limitado. Promediar crominancia en bloques 2x2 (YUV420).
     private class Conversor(val w: Int,val h: Int) {
         private val a=IntArray(w); private val b=IntArray(w)
         private val y0=ByteArray(w); private val y1=ByteArray(w)
         private val u=ByteArray(w/2); private val v=ByteArray(w/2)
         private fun y(c: Int): Byte = (16+((47*((c shr 16) and 255)+157*((c shr 8) and 255)+16*(c and 255)+128) shr 8)).coerceIn(16,235).toByte()
-        private fun fila(p: android.media.Image.Plane, n: Int, datos: ByteArray) {
+        private fun fila(p: Image.Plane, n: Int, datos: ByteArray) {
             val buf=p.buffer
             val base=n*p.rowStride
             if(p.pixelStride==1) { buf.position(base); buf.put(datos) }
             else for(i in datos.indices) buf.put(base+i*p.pixelStride,datos[i])
         }
-        fun llenar(bmp: Bitmap, imagen: android.media.Image, cancelar: java.util.concurrent.atomic.AtomicBoolean) {
+        fun llenar(bmp: Bitmap, imagen: Image, cancelar: AtomicBoolean) {
             val p=imagen.planes
             check(p.size==3 && imagen.cropRect.left==0 && imagen.cropRect.top==0) { "Formato YUV del dispositivo no compatible" }
             for(j in 0 until h step 2) {
@@ -47,35 +47,37 @@ internal object CodificadorVideoBract {
         }
     }
     @androidx.annotation.RequiresApi(29)
-    fun exportar(contexto: android.content.Context,nombre: String,w: Int,h: Int,fps: Int,total: Int,
-                 cancelar: java.util.concurrent.atomic.AtomicBoolean,pintar: (Int,Bitmap)->Unit,avance: (Int)->Unit): android.net.Uri {
+    fun exportar(contexto: Context,nombre: String,w: Int,h: Int,fps: Int,total: Int,
+                 cancelar: AtomicBoolean,pintar: (Int,Bitmap)->Unit,avance: (Int)->Unit,
+                 audio: JSONObject? = null): Uri {
         val tipo="video/avc"
-        val formato=android.media.MediaFormat.createVideoFormat(tipo,w,h).apply {
-            setInteger(android.media.MediaFormat.KEY_COLOR_FORMAT,android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-            setInteger(android.media.MediaFormat.KEY_BIT_RATE,(w.toLong()*h*fps/5).coerceIn(2_000_000L,24_000_000L).toInt())
-            setInteger(android.media.MediaFormat.KEY_FRAME_RATE,fps)
-            setInteger(android.media.MediaFormat.KEY_I_FRAME_INTERVAL,2)
-            setInteger(android.media.MediaFormat.KEY_COLOR_STANDARD,android.media.MediaFormat.COLOR_STANDARD_BT709)
-            setInteger(android.media.MediaFormat.KEY_COLOR_RANGE,android.media.MediaFormat.COLOR_RANGE_LIMITED)
-            setInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER,android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+        val formato=MediaFormat.createVideoFormat(tipo,w,h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            setInteger(MediaFormat.KEY_BIT_RATE,(w.toLong()*h*fps/5).coerceIn(2_000_000L,24_000_000L).toInt())
+            setInteger(MediaFormat.KEY_FRAME_RATE,fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,2)
+            setInteger(MediaFormat.KEY_COLOR_STANDARD,MediaFormat.COLOR_STANDARD_BT709)
+            setInteger(MediaFormat.KEY_COLOR_RANGE,MediaFormat.COLOR_RANGE_LIMITED)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER,MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         }
-        val nombreCodec=android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).findEncoderForFormat(formato)
+        val nombreCodec=MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(formato)
             ?: error("Resolución o FPS no compatibles; prueba 720p o menos FPS")
-        val temp=java.io.File.createTempFile("bract_video_",".mp4",contexto.cacheDir)
-        var uri: android.net.Uri?=null
+        val temp=File.createTempFile("bract_video_",".mp4",contexto.cacheDir)
+        var archivoFinal: File=temp
+        var uri: Uri?=null
         try {
-            val codec=android.media.MediaCodec.createByCodecName(nombreCodec)
-            var mux: android.media.MediaMuxer?=null
+            val codec=MediaCodec.createByCodecName(nombreCodec)
+            var mux: MediaMuxer?=null
             var iniciado=false; var muxIniciado=false
             var bitmap: Bitmap?=null
             try {
-                val m=android.media.MediaMuxer(temp.absolutePath,android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); mux=m
-                codec.configure(formato,null,null,android.media.MediaCodec.CONFIGURE_FLAG_ENCODE); codec.start(); iniciado=true
+                val m=MediaMuxer(temp.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); mux=m
+                codec.configure(formato,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE); codec.start(); iniciado=true
                 val b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888); bitmap=b
                 val conversor=Conversor(w,h)
-                val info=android.media.MediaCodec.BufferInfo()
+                val info=MediaCodec.BufferInfo()
                 var pista=-1; var entrada=0; var eosEntrada=false; var eosSalida=false
-                var muestras=0; var actividad=android.os.SystemClock.elapsedRealtime()
+                var muestras=0; var actividad=SystemClock.elapsedRealtime()
                 while(!eosSalida) {
                     comprobar(cancelar)
                     if(!eosEntrada) {
@@ -85,31 +87,29 @@ internal object CodificadorVideoBract {
                                 pintar(entrada,b)
                                 val imagen=codec.getInputImage(idx) ?: error("El codificador no admite entrada YUV flexible")
                                 conversor.llenar(b,imagen,cancelar)
-                                // El codec conserva la propiedad de la imagen hasta queueInputBuffer.
                                 codec.queueInputBuffer(idx,0,w*h*3/2,entrada*1_000_000L/fps,0)
                                 entrada++; avance(entrada)
                             } else {
-                                codec.queueInputBuffer(idx,0,0,total*1_000_000L/fps,android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); eosEntrada=true
+                                codec.queueInputBuffer(idx,0,0,total*1_000_000L/fps,MediaCodec.BUFFER_FLAG_END_OF_STREAM); eosEntrada=true
                             }
-                            actividad=android.os.SystemClock.elapsedRealtime()
+                            actividad=SystemClock.elapsedRealtime()
                         }
                     }
-                    // Drenar después de cada entrada: evita llenar las colas del codec.
                     val idx=codec.dequeueOutputBuffer(info,10_000L)
                     when {
-                        idx==android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { check(!muxIniciado); pista=m.addTrack(codec.outputFormat); m.start(); muxIniciado=true; actividad=android.os.SystemClock.elapsedRealtime() }
+                        idx==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { check(!muxIniciado); pista=m.addTrack(codec.outputFormat); m.start(); muxIniciado=true; actividad=SystemClock.elapsedRealtime() }
                         idx>=0 -> {
                             try {
                                 val buffer=codec.getOutputBuffer(idx) ?: error("Salida de video no disponible")
-                                if(info.size>0 && info.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0) {
+                                if(info.size>0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0) {
                                     check(muxIniciado); buffer.position(info.offset); buffer.limit(info.offset+info.size); m.writeSampleData(pista,buffer,info); muestras++
                                 }
-                                eosSalida=info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM !=0
+                                eosSalida=info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0
                             } finally { codec.releaseOutputBuffer(idx,false) }
-                            actividad=android.os.SystemClock.elapsedRealtime()
+                            actividad=SystemClock.elapsedRealtime()
                         }
                     }
-                    check(android.os.SystemClock.elapsedRealtime()-actividad<30_000L) { "El codificador dejó de responder" }
+                    check(SystemClock.elapsedRealtime()-actividad<30_000L) { "El codificador dejó de responder" }
                 }
                 check(muxIniciado && muestras==total) { "El codificador no generó todos los fotogramas" }
                 m.stop(); muxIniciado=false
@@ -121,30 +121,32 @@ internal object CodificadorVideoBract {
                 runCatching { mux?.release() }
             }
             comprobar(cancelar)
+            if(audio!=null) archivoFinal=ExportadorAudio.incorporar(contexto,temp,audio,total*1_000_000L/fps,cancelar)
+            comprobar(cancelar)
             val resolver=contexto.contentResolver
-            val valores=android.content.ContentValues().apply {
-                put(android.provider.MediaStore.Video.Media.DISPLAY_NAME,"$nombre.mp4")
-                put(android.provider.MediaStore.Video.Media.MIME_TYPE,"video/mp4")
-                put(android.provider.MediaStore.Video.Media.RELATIVE_PATH,"Movies/BractAnimovia2D")
-                put(android.provider.MediaStore.Video.Media.IS_PENDING,1)
+            val valores=ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME,"$nombre.mp4")
+                put(MediaStore.Video.Media.MIME_TYPE,"video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH,"Movies/BractAnimovia2D")
+                put(MediaStore.Video.Media.IS_PENDING,1)
             }
-            val destino=resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,valores) ?: error("No se pudo crear el archivo en la galería")
+            val destino=resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,valores) ?: error("No se pudo crear el archivo en la galería")
             uri=destino
-            requireNotNull(resolver.openOutputStream(destino,"w")).use { salida -> temp.inputStream().use { entrada ->
+            requireNotNull(resolver.openOutputStream(destino,"w")).use { salida -> archivoFinal.inputStream().use { entrada ->
                 val buffer=ByteArray(256*1024)
                 while(true) { comprobar(cancelar); val n=entrada.read(buffer); if(n<0) break; salida.write(buffer,0,n) }
             } }
             comprobar(cancelar)
-            check(resolver.update(destino,android.content.ContentValues().apply { put(android.provider.MediaStore.Video.Media.IS_PENDING,0) },null,null)>0) { "No se pudo publicar el video" }
-            uri=null // El video publicado se conserva.
+            check(resolver.update(destino,ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING,0) },null,null)>0) { "No se pudo publicar el video" }
+            uri=null
             return destino
         } finally {
             uri?.let { runCatching { contexto.contentResolver.delete(it,null,null) } }
+            if(archivoFinal!=temp) archivoFinal.delete()
             temp.delete()
         }
     }
 }
-
 
 
 

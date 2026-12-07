@@ -1,4 +1,3 @@
-
 package com.example.bractanimovia2d
 
 import android.app.AlertDialog
@@ -20,7 +19,10 @@ internal data class AjustePincel(
     val dureza: Int,
     val espacio: Int,
     val angulo: Int,
-    val punta: String
+    val punta: String,
+    val inicio: Int = 100,
+    val finalTrazo: Int = 100,
+    val longitudAfinado: Int = 25
 )
 
 internal data class PerfilPincel(
@@ -169,7 +171,11 @@ internal object Pinceles {
             "aerografo", "Aerógrafo", "Sombreado",
             65, 65, 0, 25, 0, 12
         )
-    )
+    ).map { perfil ->
+        // Predeterminados firmes: la transparencia y el grano se activan manualmente.
+        perfil.copy(opacidad = 100, flujo = 100, textura = 0,
+            dureza = 100, espacio = 8)
+    }
 
     private fun dp(
         context: Context,
@@ -204,7 +210,7 @@ internal object Pinceles {
 
     fun perfil(clave: String): PerfilPincel {
 
-        val id = clave.substringBefore("|")
+        val id = MotorSimetria.base(clave).substringBefore("|")
 
         return biblioteca.firstOrNull {
             it.id == id
@@ -226,7 +232,10 @@ internal object Pinceles {
             a.dureza,
             a.espacio,
             a.angulo,
-            a.punta
+            a.punta,
+            a.inicio,
+            a.finalTrazo,
+            a.longitudAfinado
         ).joinToString("|")
     }
 
@@ -234,9 +243,9 @@ internal object Pinceles {
 
         val p = perfil(clave)
 
-        val partes = clave.split("|")
+        val partes = MotorSimetria.base(clave).split("|")
 
-        if (partes.size != 7) {
+        if (partes.size != 7 && partes.size != 10) {
             return p.ajuste()
         }
 
@@ -260,9 +269,29 @@ internal object Pinceles {
             if (partes[6] == "plana")
                 "plana"
             else
-                "redonda"
+                "redonda",
+
+            partes.getOrNull(7)?.toIntOrNull()?.coerceIn(5, 100) ?: 100,
+            partes.getOrNull(8)?.toIntOrNull()?.coerceIn(5, 100) ?: 100,
+            partes.getOrNull(9)?.toIntOrNull()?.coerceIn(5, 50) ?: 25
         )
     }
+
+    // Caché acotada: las imágenes no guardan referencias a Activity ni al lienzo.
+    private val iconos = LruCache<String, Bitmap>(20)
+    private data class ClaveMuestra(
+        val id: String, val ajuste: AjustePincel, val grosor: Int, val opacidad: Int
+    )
+    private val muestras = LruCache<ClaveMuestra, Bitmap>(20)
+    private val renderizador = java.util.concurrent.Executors.newSingleThreadExecutor { tarea ->
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            tarea.run()
+        }, "Bract-Muestras").apply { isDaemon = true }
+    }
+
+    private fun iconoEnCache(p: PerfilPincel): Bitmap =
+        iconos.get(p.id) ?: crearIcono(p).also { iconos.put(p.id, it) }
 
     // ICONOS DE LOS 20 PINCELES
 
@@ -830,11 +859,27 @@ internal object Pinceles {
 
         val preferencias =
             context.getSharedPreferences(
-                "bract_pinceles",
+                "bract_pinceles_firmes_v2",
                 Context.MODE_PRIVATE
             )
 
-        val motor = MotorPinceles()
+        // Migración única: todos los pinceles empiezan opacos.
+        // Los cambios manuales posteriores se conservan.
+        if (!preferencias.getBoolean("opacidad_100_v3", false)) {
+            val editor = preferencias.edit()
+            for (p in biblioteca) {
+                val clave = preferencias.getString(p.id, p.id) ?: p.id
+                editor.putInt("${p.id}_opacidad", 100)
+                editor.putString(p.id, codificar(p, leer(clave).copy(flujo = 100)))
+            }
+            val activo = perfil(lienzo.tipoPincel)
+            lienzo.tipoPincel = codificar(activo, leer(lienzo.tipoPincel).copy(flujo = 100))
+            lienzo.opacidad = 100
+            editor.putBoolean("opacidad_100_v3", true).apply()
+            actualizar()
+        }
+
+        val pendientes = mutableListOf<Pair<ClaveMuestra, ImageView>>()
 
         val contenido = LinearLayout(context).apply {
 
@@ -849,6 +894,8 @@ internal object Pinceles {
                 dp(context, 12)
             )
         }
+
+        SonidosPinceles.agregarControles(context, contenido)
 
         val scroll = ScrollView(context).apply {
 
@@ -997,7 +1044,7 @@ internal object Pinceles {
                 val icono = ImageView(context).apply {
 
                     setImageBitmap(
-                        crearIcono(p)
+                        iconoEnCache(p)
                     )
 
                     scaleType =
@@ -1049,16 +1096,10 @@ internal object Pinceles {
 
                 val muestra = ImageView(context).apply {
 
-                    setImageBitmap(
-
-                        imagenMuestra(
-                            motor,
-                            p,
-                            ajuste,
-                            grosor,
-                            opacidad
-                        )
-                    )
+                    val claveMuestra = ClaveMuestra(p.id, ajuste, grosor, opacidad)
+                    val existente = muestras.get(claveMuestra)
+                    if (existente != null) setImageBitmap(existente)
+                    else pendientes.add(claveMuestra to this)
 
                     scaleType =
                         ImageView.ScaleType.FIT_CENTER
@@ -1136,6 +1177,27 @@ internal object Pinceles {
         }
 
         dialogo.show()
+        // Mostrar primero; únicamente los trazos ausentes se calculan fuera de la UI.
+        if (pendientes.isNotEmpty()) {
+            val ui = android.os.Handler(android.os.Looper.getMainLooper())
+            val cancelado = java.util.concurrent.atomic.AtomicBoolean(false)
+            val tarea = renderizador.submit {
+                val motor = MotorPinceles()
+                for ((clave, vista) in pendientes) {
+                    if (cancelado.get()) break
+                    val imagen = muestras.get(clave) ?: runCatching {
+                        imagenMuestra(motor, perfil(clave.id), clave.ajuste, clave.grosor, clave.opacidad)
+                    }.getOrNull()?.also { muestras.put(clave, it) }
+                    if (imagen != null && !cancelado.get()) ui.post {
+                        if (!cancelado.get() && dialogo.isShowing) vista.setImageBitmap(imagen)
+                    }
+                }
+            }
+            dialogo.setOnDismissListener {
+                cancelado.set(true)
+                tarea.cancel(false)
+            }
+        }
     }
 
     // EDITOR DE PROPIEDADES
@@ -1150,7 +1212,7 @@ internal object Pinceles {
 
         val preferencias =
             context.getSharedPreferences(
-                "bract_pinceles",
+                "bract_pinceles_firmes_v2",
                 Context.MODE_PRIVATE
             )
 
@@ -1222,7 +1284,7 @@ internal object Pinceles {
 
             ImageView(context).apply {
 
-                setImageBitmap(crearIcono(p))
+                setImageBitmap(iconoEnCache(p))
 
                 scaleType =
                     ImageView.ScaleType.FIT_CENTER
@@ -1259,6 +1321,8 @@ internal object Pinceles {
         // VISTA PREVIA EN TIEMPO REAL
 
         val muestra = object : View(context) {
+            private var imagen: Bitmap? = null
+            private var claveAnterior: List<Any>? = null
 
             override fun onDraw(canvas: Canvas) {
 
@@ -1285,17 +1349,18 @@ internal object Pinceles {
                         Color.parseColor("#F4F2ED")
                 )
 
-                dibujarMuestra(
-                    canvas,
-                    width,
-                    height,
-                    motor,
-                    p,
-                    a,
-                    grosor.toFloat(),
-                    opacidad,
-                    color
-                )
+                if (width <= 0 || height <= 0) return
+                val clave = listOf(width, height, a, grosor, opacidad, color)
+                if (clave != claveAnterior) {
+                    val bitmap = imagen?.takeIf { it.width == width && it.height == height }
+                        ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(Color.TRANSPARENT)
+                    dibujarMuestra(Canvas(bitmap), width, height, motor, p, a,
+                        grosor.toFloat(), opacidad, color)
+                    imagen = bitmap
+                    claveAnterior = clave
+                }
+                imagen?.let { canvas.drawBitmap(it, 0f, 0f, null) }
             }
         }
 
@@ -1459,6 +1524,27 @@ internal object Pinceles {
         }
 
         control(
+            "Grosor inicial",
+            5, 100, a.inicio, "%"
+        ) {
+            a = a.copy(inicio = it)
+        }
+
+        control(
+            "Grosor final",
+            5, 100, a.finalTrazo, "%"
+        ) {
+            a = a.copy(finalTrazo = it)
+        }
+
+        control(
+            "Longitud del afinado",
+            5, 50, a.longitudAfinado, "%"
+        ) {
+            a = a.copy(longitudAfinado = it)
+        }
+
+        control(
             "Ángulo",
             0, 180, a.angulo, "°"
         ) {
@@ -1563,404 +1649,5 @@ internal object Pinceles {
     }
 }
 
-// MOTOR DE PINCELES
 
-internal class MotorPinceles {
 
-    private val pintura = Paint(
-        Paint.ANTI_ALIAS_FLAG or
-                Paint.FILTER_BITMAP_FLAG
-    )
-
-    private val medida = PathMeasure()
-
-    private val matriz = Matrix()
-
-    private val posicion = FloatArray(2)
-
-    private val limites = RectF()
-
-    private val cache =
-        LruCache<String, Bitmap>(24)
-
-    // GENERAR TEXTURAS Y PUNTAS
-
-    private fun punta(
-        p: PerfilPincel,
-        a: AjustePincel
-    ): Bitmap {
-
-        val clave =
-            "${p.grano}_${a.textura}_${a.dureza}_${a.punta}"
-
-        cache.get(clave)?.let {
-
-            return it
-        }
-
-        val n = 64
-
-        val pixeles = IntArray(n * n)
-
-        val random = Random(
-            738L + p.grano
-        )
-
-        for (y in 0 until n) {
-
-            for (x in 0 until n) {
-
-                val nx =
-                    (x + 0.5f - n / 2f) /
-                            (n / 2f)
-
-                val ny =
-                    (y + 0.5f - n / 2f) /
-                            (n / 2f)
-
-                val distancia =
-
-                    if (a.punta == "plana")
-
-                        max(abs(nx), abs(ny))
-
-                    else
-
-                        hypot(nx, ny)
-
-                val borde = (
-
-                        (1f - distancia) /
-
-                                (1f - a.dureza / 100f)
-                                    .coerceAtLeast(0.035f)
-
-                        ).coerceIn(0f, 1f)
-
-                val ruido = when (p.grano) {
-
-                    1 -> random.nextFloat()
-                        .pow(2)
-
-                    2 -> (
-
-                            sin(x * 2.5f) + 1f
-
-                            ) / 2f * 0.7f +
-
-                            random.nextFloat() * 0.3f
-
-                    3 -> (
-
-                            sin(x * 0.4f) *
-                                    cos(y * 0.4f) + 1f
-
-                            ) / 2f
-
-                    else -> random.nextFloat()
-                }
-
-                val intensidad =
-                    a.textura / 100f
-
-                val textura =
-
-                    1f - intensidad +
-
-                            intensidad * ruido
-
-                val alpha = (
-
-                        borde * textura * 255f
-
-                        ).roundToInt().coerceIn(0, 255)
-
-                pixeles[y * n + x] =
-
-                    Color.argb(
-                        alpha,
-                        255, 255, 255
-                    )
-            }
-        }
-
-        val bitmap = Bitmap.createBitmap(
-
-            pixeles,
-
-            n,
-
-            n,
-
-            Bitmap.Config.ARGB_8888
-        )
-
-        cache.put(clave, bitmap)
-
-        return bitmap
-    }
-
-    // DIBUJAR PINCEL
-
-
-    fun pintar(
-        canvas: Canvas,
-        t: Trazo
-    ): Boolean {
-
-        if (t.borrar || t.tipo != "pincel") {
-            return false
-        }
-
-        if (t.puntos.isEmpty()) {
-            return false
-        }
-
-        val p = Pinceles.perfil(t.pincel)
-        val a = Pinceles.leer(t.pincel)
-
-        val imagen = punta(p, a)
-
-        val diametro = t.grosor.coerceAtLeast(0.5f)
-
-        val espacio = (
-                diametro * a.espacio / 100f
-                ).coerceAtLeast(0.5f)
-
-        val primero = t.puntos.first()
-
-        // OPACIDAD REAL DEL TRAZO
-
-        val alphaTrazo = (
-                t.opacidad.coerceIn(0, 100) *
-                        255f / 100f
-                ).roundToInt()
-
-        if (alphaTrazo == 0) return true
-
-        t.camino.computeBounds(limites, true)
-
-        if (t.puntos.size == 1) {
-
-            limites.set(
-                primero.x,
-                primero.y,
-                primero.x,
-                primero.y
-            )
-        }
-
-        limites.inset(
-            -diametro,
-            -diametro
-        )
-
-        val estado = if (alphaTrazo < 255) {
-
-            canvas.saveLayerAlpha(
-                limites,
-                alphaTrazo
-            )
-
-        } else {
-
-            canvas.save()
-        }
-
-        try {
-
-            // BASE SOLIDA DEL PINCEL
-
-            val base = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-
-                color = t.color or Color.BLACK
-
-                alpha = 255
-
-                style = Paint.Style.STROKE
-
-                strokeCap = Paint.Cap.ROUND
-
-                strokeJoin = Paint.Join.ROUND
-            }
-
-            val cobertura = when {
-
-                p.id == "aerografo" -> 0.25f
-
-                a.punta == "plana" -> 0.35f
-
-                a.textura >= 70 -> 0.65f
-
-                a.dureza < 50 -> 0.55f
-
-                a.textura <= 8 &&
-                        a.dureza >= 90 -> 0.98f
-
-                else -> 0.85f
-            }
-
-            base.strokeWidth = (
-                    diametro * cobertura
-                    ).coerceAtLeast(0.5f)
-
-            if (t.puntos.size == 1) {
-
-                base.style = Paint.Style.FILL
-
-                canvas.drawCircle(
-                    primero.x,
-                    primero.y,
-                    base.strokeWidth / 2f,
-                    base
-                )
-
-            } else {
-
-                canvas.drawPath(
-                    t.camino,
-                    base
-                )
-            }
-
-            // TEXTURA Y FORMA DE LA PUNTA
-
-            pintura.reset()
-
-            pintura.isAntiAlias = true
-
-            pintura.isFilterBitmap = true
-
-            pintura.colorFilter =
-                PorterDuffColorFilter(
-                    t.color or Color.BLACK,
-                    PorterDuff.Mode.SRC_IN
-                )
-
-            pintura.alpha = if (
-                a.textura <= 8 &&
-                a.dureza >= 90
-            ) {
-
-                255
-
-            } else {
-
-                (
-                        255f *
-                                a.flujo / 100f *
-                                (a.espacio / 100f * 3f)
-                                    .coerceIn(0.1f, 1f)
-                        ).roundToInt().coerceIn(1, 255)
-            }
-
-            fun sello(x: Float, y: Float) {
-
-                val sx = diametro / imagen.width
-
-                val sy = if (a.punta == "plana") {
-
-                    sx * 0.38f
-
-                } else {
-
-                    sx
-                }
-
-                matriz.reset()
-
-                matriz.setTranslate(
-                    -imagen.width / 2f,
-                    -imagen.height / 2f
-                )
-
-                matriz.postScale(sx, sy)
-
-                matriz.postRotate(
-                    a.angulo.toFloat()
-                )
-
-                matriz.postTranslate(x, y)
-
-                canvas.drawBitmap(
-                    imagen,
-                    matriz,
-                    pintura
-                )
-            }
-
-            if (t.puntos.size == 1) {
-
-                sello(
-                    primero.x,
-                    primero.y
-                )
-
-            } else {
-
-                medida.setPath(
-                    t.camino,
-                    false
-                )
-
-                val largo = medida.length
-
-                if (largo <= 0f) {
-
-                    sello(
-                        primero.x,
-                        primero.y
-                    )
-
-                } else {
-
-                    var d = 0f
-
-                    val paso = max(
-                        espacio,
-                        largo / 12000f
-                    )
-
-                    while (d < largo) {
-
-                        if (
-                            medida.getPosTan(
-                                d,
-                                posicion,
-                                null
-                            )
-                        ) {
-
-                            sello(
-                                posicion[0],
-                                posicion[1]
-                            )
-                        }
-
-                        d += paso
-                    }
-
-                    if (
-                        medida.getPosTan(
-                            largo,
-                            posicion,
-                            null
-                        )
-                    ) {
-
-                        sello(
-                            posicion[0],
-                            posicion[1]
-                        )
-                    }
-                }
-            }
-
-        } finally {
-
-            canvas.restoreToCount(estado)
-        }
-
-        return true
-    }
-}
