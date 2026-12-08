@@ -197,12 +197,10 @@ internal class MotorAudio(
     private fun aviso(t: String) = Toast.makeText(contexto, t, Toast.LENGTH_SHORT).show()
     val hayAudio get() = clipsAudio.isNotEmpty()
     // Audio independiente: los tiempos se guardan en milisegundos, no en dibujos.
-    // Pista = fila; clip = fragmento independiente. No se concatenan archivos.
-    private val maxClipsAudio = 120
-    private val pistaVoz = 0
-    private val pistasImportacion = 1..3
+    private val maxPistasAudio = 4
     private val clipsAudio = ArrayList<ClipAudioBract>()
     private var botonAudio: Button? = null
+    private var botonGrabarVoz: Button? = null
     private var panelAudio: LinearLayout? = null
     private var listaAudioUI: LinearLayout? = null
     private var botonAgregarAudio: Button? = null
@@ -409,6 +407,7 @@ internal class MotorAudio(
             setTextColor(if(clipsAudio.isEmpty()) blanco else Color.parseColor("#72D1D1"))
             isEnabled=editable
         }
+        botonGrabarVoz?.isEnabled = editable && clipsAudio.size < maxPistasAudio
         botonAgregarAudio?.apply {
             visibility=View.GONE
             isEnabled=editable
@@ -605,13 +604,7 @@ internal class MotorAudio(
             })
         }
         opcion("♫   Importar audio", "Elige música, voces o efectos de tu teléfono", Color.parseColor("#315D61"), disponible) { importarAudio() }
-        opcion("●   Grabar mi voz", "Graba con el micrófono y escucha antes de añadir", Color.parseColor("#783D45"), disponible) { solicitarMicrofono() }
-        val seleccionado=audioSeleccionado?.let { clipPorArchivo(it) }
-        if(seleccionado!=null) {
-            opcion("Editar clip seleccionado", seleccionado.nombre, acero,true) {
-                mostrarAccionesClip(seleccionado)
-            }
-        }
+        opcion("●   Grabar mi voz", "La voz se añade al fotograma actual al detener la grabación", Color.parseColor("#783D45"), disponible) { solicitarMicrofono() }
         if(clipsAudio.isNotEmpty()) {
             opcion(if(audioPlegado) "⌃   Mostrar pistas" else "⌄   Ocultar pistas",
                 "No cambia la reproducción ni elimina sonidos", acero,true) {
@@ -702,7 +695,13 @@ internal class MotorAudio(
                 true
             }
         }
-        menu.show()
+        accion("Volumen") { conAudioSeleccionado { volumenAudio(it) } }
+        botonMuteAudio=accion("Mudo","Silenciar o activar sonido") { conAudioSeleccionado { cambiarClipAudio(it,it.copy(silenciado=!it.silenciado)) } }
+        botonDividirAudio=accion("Dividir","Dividir en el fotograma actual") { conAudioSeleccionado { dividirAudio(it) } }
+        accion("Cambiar","Reemplazar archivo de audio") { conAudioSeleccionado { importarAudio(it) } }
+        accion("Borrar","Eliminar clip de audio") { conAudioSeleccionado { quitarAudio(it) } }
+        contenedor.addView(fila,LinearLayout.LayoutParams(-1,dp(36)))
+        caja.addView(contenedor,LinearLayout.LayoutParams(-1,-2))
     }
     private fun ajustesAudio(clip: ClipAudioBract) {
         val caja=LinearLayout(contexto).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(20),dp(8),dp(20),dp(8)) }
@@ -1057,13 +1056,23 @@ internal class MotorAudio(
 
     // Añadir sonido: archivos del dispositivo o una grabación propia.
     private var permisoMicro: androidx.activity.result.ActivityResultLauncher<String>? = null
-    private var cancelarVoz: (() -> Unit)? = null
+    private var grabacionVoz: GrabacionVoz? = null
 
     private fun menuAgregarAudio() { menuAudio() }
 
     private fun cancelarGrabacion() {
         permisoMicro?.unregister(); permisoMicro = null
-        val cancelar = cancelarVoz; cancelarVoz = null; cancelar?.invoke()
+        grabacionVoz?.cerrar()
+    }
+
+    private fun actividadParaGrabacion(): androidx.activity.ComponentActivity? {
+        var c = contexto
+        while (c is android.content.ContextWrapper && c !is androidx.activity.ComponentActivity) {
+            val base = c.baseContext
+            if (base === c) break
+            c = base
+        }
+        return c as? androidx.activity.ComponentActivity
     }
 
     private fun solicitarMicrofono() {
@@ -1072,11 +1081,7 @@ internal class MotorAudio(
         if (contexto.checkSelfPermission(permiso) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             grabarVoz(); return
         }
-        var c = contexto
-        while (c is android.content.ContextWrapper && c !is androidx.activity.ComponentActivity) {
-            val base = c.baseContext; if (base === c) break; c = base
-        }
-        val actividad = c as? androidx.activity.ComponentActivity ?: run { aviso("No se pudo solicitar el micrófono"); return }
+        val actividad = actividadParaGrabacion() ?: run { aviso("No se pudo solicitar el micrófono"); return }
         val token = ++sesionAudio
         importandoAudio = true; actualizarAudioUI()
         try {
@@ -1092,136 +1097,54 @@ internal class MotorAudio(
         } catch (_: Exception) { cancelarImportacionAudio(); actualizarAudioUI(); aviso("No se pudo solicitar el permiso de micrófono") }
     }
 
-    @Suppress("DEPRECATION")
     private fun grabarVoz() {
-        if (!listo() || importandoAudio || !montado() || clipsAudio.size >= maxClipsAudio) return
-        cancelarOndasAudio(); soltarAudio()
-        val archivo = archivoAudio(nuevoIdAudio())
-        val carpeta = archivo.parentFile ?: return
-        if (!carpeta.isDirectory && !carpeta.mkdirs()) { aviso("No se pudo preparar la grabación"); return }
+        if (!listo() || importandoAudio || !montado() || clipsAudio.size >= maxPistasAudio) return
+        val actividad = actividadParaGrabacion() ?: return
+        cancelarOndasAudio()
+        soltarAudio()
         val inicioClip = tiempoCursorAudio()
-        val ui = Handler(Looper.getMainLooper())
-        var grabador: android.media.MediaRecorder? = null
-        var escucha: android.media.MediaPlayer? = null
-        var inicio = 0L
-        var duracion = 0
-        var aceptado = false
-        val caja = LinearLayout(contexto).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20),dp(14),dp(20),dp(8)) }
-        val estado = TextView(contexto).apply { text = "Pulsa Grabar para empezar"; gravity=Gravity.CENTER; textSize=16f }
-        val reloj = TextView(contexto).apply { text="00:00.000"; gravity=Gravity.CENTER; textSize=28f }
-        val grabar = Button(contexto).apply {
-            text="●  Grabar"; isAllCaps=false; textSize=17f; setTextColor(Color.WHITE)
-            background=superficie(Color.parseColor("#C04450"))
-        }
-        val oir = Button(contexto).apply {
-            text="▶  Escuchar"; isAllCaps=false; isEnabled=false; textSize=15f
-            setTextColor(blanco); background=superficie(acero)
-        }
-        caja.addView(estado); caja.addView(reloj,LinearLayout.LayoutParams(-1,dp(56)))
-        caja.addView(grabar,LinearLayout.LayoutParams(-1,dp(54)).apply { bottomMargin=dp(8) })
-        caja.addView(oir,LinearLayout.LayoutParams(-1,dp(46)))
-        val ventana = AlertDialog.Builder(contexto).setTitle("Grabar mi voz").setView(caja)
-            .setNegativeButton("Cancelar",null).setPositiveButton("Añadir",null).create()
-        fun soltarEscucha() { runCatching { escucha?.release() }; escucha=null; oir.text="▶ Escuchar" }
-        val tic = object: Runnable {
-            override fun run() {
-                if(grabador==null) return
-                reloj.text=formatoTiempo(SystemClock.elapsedRealtime()-inicio)
-                ui.postDelayed(this,100L)
+        var tomaAnterior: ClipAudioBract? = null
+        val grabacion = GrabacionVoz(
+            contexto, actividad.lifecycle, formatoTiempo = ::formatoTiempo,
+            crearArchivo = { archivoAudio(nuevoIdAudio()) },
+            guardarToma = { archivo, duracion ->
+                if (!montado() || !lienzo.isAttachedToWindow ||
+                    (tomaAnterior == null && clipsAudio.size >= maxPistasAudio)
+                ) {
+                    false
+                } else {
+                    audioPlegado = false
+                    val nombre = tomaAnterior?.nombre ?: "Voz " +
+                        java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()) + ".m4a"
+                    val clip = ClipAudioBract(archivo.name, nombre, duracion, inicio = inicioClip)
+                    cambiarClipAudio(tomaAnterior, clip)
+                    val incorporado = clipsAudio.any { it === clip }
+                    if (incorporado) tomaAnterior = clip
+                    incorporado
+                }
+            },
+            alCerrar = {
+                grabacionVoz = null
+                importandoAudio = false
+                if (montado() && lienzo.isAttachedToWindow) actualizarAudioUI()
             }
-        }
-        fun detenerGrabacion() {
-            val r=grabador ?: return
-            grabador=null; ui.removeCallbacks(tic)
-            val ok=runCatching { r.stop() }.isSuccess
-            runCatching { r.release() }
-            duracion=0
-            if(ok) {
-                val meta=android.media.MediaMetadataRetriever()
-                try { meta.setDataSource(archivo.absolutePath); duracion=meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull()?.takeIf { it in 1..600000 } ?: 0 }
-                catch(_: Exception) { duracion=0 } finally { runCatching { meta.release() } }
-            }
-            if(duracion<=0) { archivo.delete(); estado.text="Grabación demasiado corta o inválida. Intenta otra vez." }
-            else estado.text="Grabación lista. Escúchala o añádela."
-            reloj.text=formatoTiempo(duracion.toLong()); grabar.text="● Grabar de nuevo"; grabar.background=superficie(Color.parseColor("#C04450"))
-            oir.isEnabled=duracion>0
-            ventana.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.isEnabled=duracion>0
-        }
-        // Nunca seguir usando el micrófono al salir de la pantalla o de la app.
-        var c = contexto
-        while(c is android.content.ContextWrapper && c !is androidx.activity.ComponentActivity) {
-            val base=c.baseContext; if(base===c) break; c=base
-        }
-        val ciclo=(c as? androidx.activity.ComponentActivity)?.lifecycle
-        var cerrado=false
-        var observador: androidx.lifecycle.LifecycleEventObserver? = null
-        fun limpiarGrabacion(refrescar: Boolean) {
-            if(cerrado) return
-            cerrado=true; cancelarVoz=null; ui.removeCallbacks(tic); soltarEscucha()
-            observador?.let { ciclo?.removeObserver(it) }; observador=null
-            val r=grabador; grabador=null
-            if(r!=null) { runCatching { r.stop() }; runCatching { r.release() } }
-            if(!aceptado) archivo.delete()
-            importandoAudio=false
-            if(refrescar && montado() && lienzo.isAttachedToWindow) actualizarAudioUI()
-        }
-        importandoAudio=true; actualizarAudioUI()
-        ventana.setOnDismissListener { limpiarGrabacion(true) }
-        cancelarVoz={ limpiarGrabacion(false); ventana.dismiss() }
-        try { ventana.show() } catch(_: Exception) { limpiarGrabacion(true); return }
-        observador=androidx.lifecycle.LifecycleEventObserver { _, evento ->
-            if(evento==androidx.lifecycle.Lifecycle.Event.ON_STOP || evento==androidx.lifecycle.Lifecycle.Event.ON_DESTROY) {
-                limpiarGrabacion(true); ventana.dismiss()
-            }
-        }
-        observador?.let { ciclo?.addObserver(it) }
-        ventana.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled=false
-        grabar.setOnClickListener {
-            if(grabador!=null) { detenerGrabacion(); return@setOnClickListener }
-            soltarEscucha(); archivo.delete(); duracion=0; oir.isEnabled=false
-            ventana.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled=false
-            try {
-                val r=android.media.MediaRecorder(); grabador=r
-                r.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
-                r.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
-                r.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
-                r.setAudioChannels(1); r.setAudioSamplingRate(44100); r.setAudioEncodingBitRate(96000)
-                r.setOutputFile(archivo.absolutePath); r.setMaxDuration(600000)
-                r.setOnInfoListener { quien, que, _ -> if(quien===grabador && que==android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) detenerGrabacion() }
-                r.setOnErrorListener { quien, _, _ -> if(quien===grabador) { detenerGrabacion(); estado.text="Error del micrófono" } }
-                r.prepare(); r.start(); inicio=SystemClock.elapsedRealtime()
-                estado.text="Grabando…"; grabar.text="■ Detener"; grabar.background=superficie(Color.parseColor("#783D45")); ui.post(tic)
-            } catch(_: Exception) {
-                runCatching { grabador?.release() }; grabador=null; archivo.delete(); estado.text="No se pudo iniciar el micrófono"
-            }
-        }
-        oir.setOnClickListener {
-            if(escucha!=null) { soltarEscucha(); return@setOnClickListener }
-            if(duracion<=0 || grabador!=null) return@setOnClickListener
-            try {
-                val m=android.media.MediaPlayer(); escucha=m
-                m.setDataSource(archivo.absolutePath); m.setOnCompletionListener { if(escucha===m) soltarEscucha() }
-                m.setOnErrorListener { _,_,_ -> soltarEscucha(); true }
-                m.prepare(); m.start(); oir.text="■ Detener escucha"
-            } catch(_: Exception) { soltarEscucha(); aviso("No se pudo escuchar la grabación") }
-        }
-        ventana.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-            if(duracion<=0 || grabador!=null || !archivo.isFile || !montado() || clipsAudio.size>=maxClipsAudio) return@setOnClickListener
-            val nombre="Voz "+java.text.SimpleDateFormat("HHmmss",java.util.Locale.US).format(java.util.Date())+".m4a"
-            soltarEscucha()
-            val nuevo=colocarNuevoAudio(ClipAudioBract(archivo.name,nombre,duracion,inicio=inicioClip),true)
-                ?: return@setOnClickListener
-            audioPlegado=false; importandoAudio=false
-            if(cambiarClipAudio(null,nuevo)) {
-                aceptado=true
-                ventana.dismiss()
-                avisarPosicion(nuevo,inicioClip,"Voz añadida")
-            } else { importandoAudio=true; actualizarAudioUI() }
-        }
+        )
+        grabacionVoz = grabacion
+        importandoAudio = true
+        actualizarAudioUI()
+        grabacion.mostrar()
     }
+
     fun montarBotones(herramientas: LinearLayout) {
         botonAudio=boton("♫ +","Añadir audio o grabar voz") { menuAudio() }.apply { textSize=16f }
         herramientas.agregarBoton(requireNotNull(botonAudio),52)
+        botonGrabarVoz = boton("", "Grabar voz") { solicitarMicrofono() }.apply {
+            background = superficie(Color.parseColor("#783D45"))
+            foreground = contexto.getDrawable(R.drawable.ic_bract_microfono)
+            foregroundGravity = Gravity.CENTER
+            tooltipText = "Grabar voz"
+        }
+        herramientas.agregarBoton(requireNotNull(botonGrabarVoz), 48)
         botonAgregarAudio=boton("+♫","Añadir audio o grabar voz") { menuAgregarAudio() }.apply { visibility=View.GONE }
         herramientas.agregarBoton(requireNotNull(botonAgregarAudio),38)
         botonUndoAudio=boton("↶","Deshacer edición de audio") { deshacerEdicionAudio() }.apply { visibility=View.GONE; textSize=17f }
@@ -1253,9 +1176,8 @@ internal class MotorAudio(
         cuerpoTiempo.addView(requireNotNull(panelAudio),LinearLayout.LayoutParams(-1,-2))
     }
     fun desconectar() {
-        soltarAudio(); cancelarImportacionAudio(); cancelarOndasAudio(true); barrasAudio.clear(); panelAudio=null; botonAudio=null
-        recorridoAudio=null; extraAudio=0; ultimoScroll=-1; ultimoIndice=-1
-        listaAudioUI=null; botonAgregarAudio=null; botonUndoAudio=null
+        soltarAudio(); cancelarImportacionAudio(); cancelarOndasAudio(true); barrasAudio.clear(); panelAudio=null; botonAudio=null; botonGrabarVoz=null
+        listaAudioUI=null; barraAccionesAudio=null; nombreAudioUI=null; botonAgregarAudio=null; botonUndoAudio=null; botonMuteAudio=null; botonDividirAudio=null; accionesAudioUI.clear()
     }
     fun limpiarProyecto() {
         cancelarImportacionAudio(); soltarAudio(); cancelarOndasAudio(true); clipsAudio.clear(); audioPlegado=false; audioSeleccionado=null; historialAudio.clear()

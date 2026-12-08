@@ -7,7 +7,7 @@ import android.graphics.PointF
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class Trazo(
+internal class      Trazo(
     val color: Int,
     val grosor: Float,
     val opacidad: Int,

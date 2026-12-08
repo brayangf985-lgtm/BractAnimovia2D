@@ -137,7 +137,7 @@ internal class TramoObjetoBract(val id: String, val capa: String, val nombre: St
 internal data class MovimientoCapaBract(val pose: PoseClaveBract, val fuente: Bitmap?)
 
 /** Una capa preparada para Play, sin hornear la pose interpolada en sus píxeles. */
-internal data class CapaPlayBract(val id: String, val imagen: Bitmap, val opacidad: Int,
+internal data class CapaPlayBract(val id: String, val imagen: Bitmap?, val opacidad: Int,
                                   val matrizBase: android.graphics.Matrix?)
 
 // Movimiento por identidad estable de capa. La fuente es un fotograma existente,

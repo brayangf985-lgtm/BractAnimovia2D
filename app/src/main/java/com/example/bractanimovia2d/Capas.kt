@@ -221,6 +221,17 @@ internal class CapasDibujo(
         return true
     }
 
+    /** Actualiza la pila y la selección sin reemplazar los documentos raster. */
+    fun aplicarOrden(estado: EstadoOrdenCapas): Boolean {
+        val ordenadas = ordenarCapasPorId(lista, estado.ids, CapaDibujo::id) ?: return false
+        val activaNueva = estado.ids.indexOf(estado.activa)
+        if (activaNueva < 0) return false
+        lista.clear()
+        lista.addAll(ordenadas)
+        indice = activaNueva
+        return true
+    }
+
     // ELIMINAR CAPA
 
     fun eliminar(): Boolean {
