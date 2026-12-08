@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 package com.example.bractanimovia2d
 
 import android.graphics.Bitmap
@@ -30,136 +20,6 @@ import androidx.appcompat.app.AlertDialog
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
-
-/** Copias de vista previa; nunca se amplían las imágenes. */
-private fun reducirVista(b: Bitmap, lado: Int): Bitmap {
-    val largo = maxOf(b.width, b.height)
-    if (largo <= lado) return b
-    val escala = lado.toFloat() / largo
-    return Bitmap.createScaledBitmap(b,
-        (b.width * escala).roundToInt().coerceAtLeast(1),
-        (b.height * escala).roundToInt().coerceAtLeast(1), true)
-}
-
-/** El decodificador trabaja exclusivamente con datos comprimidos, sin tocar vistas. */
-@androidx.annotation.WorkerThread
-private fun leerMiniaturaGuardada(texto: String, lado: Int, maxTexto: Int): Bitmap? {
-    if (texto.isEmpty() || texto.length > maxTexto) return null
-    return try {
-        val bytes = android.util.Base64.decode(texto, android.util.Base64.NO_WRAP)
-        val info = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
-        val limiteAnterior = maxOf(lado, 500)
-        if (info.outWidth !in 1..limiteAnterior || info.outHeight !in 1..limiteAnterior) return null
-        val original = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        if (maxOf(original.width, original.height) <= lado) return original
-        try {
-            val escala = lado.toFloat() / maxOf(original.width, original.height)
-            Bitmap.createScaledBitmap(original,
-                (original.width * escala).roundToInt().coerceAtLeast(1),
-                (original.height * escala).roundToInt().coerceAtLeast(1), true)
-        } finally {
-            original.recycle()
-        }
-    } catch (_: OutOfMemoryError) { null }
-    catch (_: Exception) { null }
-}
-
-@androidx.annotation.WorkerThread
-private fun codificarMiniatura(b: Bitmap, limite: Int): String? {
-    return try {
-        val salida = java.io.ByteArrayOutputStream()
-        // Mantener el mismo límite de almacenamiento del formato anterior.
-        for (calidad in intArrayOf(86, 72, 58, 42)) {
-            salida.reset()
-            if (!b.compress(Bitmap.CompressFormat.JPEG, calidad, salida)) return null
-            if ((salida.size().toLong() + 2L) / 3L * 4L <= limite) {
-                return android.util.Base64.encodeToString(salida.toByteArray(), android.util.Base64.NO_WRAP)
-            }
-        }
-        null
-    } catch (_: OutOfMemoryError) { null }
-    catch (_: Exception) { null }
-}
-
-
-/** Desplazamiento nativo: Android distingue el toque del arrastre y gestiona la inercia. */
-private class TiraDeslizable(contexto: android.content.Context) : HorizontalScrollView(contexto) {
-    var alTocar: ((Boolean) -> Unit)? = null
-    var alDesplazar: (() -> Unit)? = null
-    private var gestoActivo = false
-    // Solo la tira de fotogramas admite el gesto vertical del panel de capas.
-    var alGestoVertical: ((Boolean) -> Unit)? = null
-    private val umbralGesto = android.view.ViewConfiguration.get(contexto).scaledTouchSlop
-    private var inicioX = 0f
-    private var inicioY = 0f
-    private var ejeGesto = 0 // 0: pendiente, 1: horizontal, 2: vertical
-
-    override fun dispatchTouchEvent(evento: MotionEvent): Boolean {
-        if (evento.actionMasked == MotionEvent.ACTION_DOWN) {
-            gestoActivo = true
-            inicioX = evento.rawX; inicioY = evento.rawY; ejeGesto = 0
-            // Impedir que un contenedor exterior robe el gesto. No desactivar
-            // la interceptación de este HorizontalScrollView sobre sus hijos.
-            parent?.requestDisallowInterceptTouchEvent(true)
-            alTocar?.invoke(true)
-        }
-        if (gestoActivo && alGestoVertical != null) {
-            val dx = evento.rawX - inicioX
-            val dy = evento.rawY - inicioY
-            if (evento.actionMasked == MotionEvent.ACTION_POINTER_DOWN && ejeGesto == 0) ejeGesto = 1
-            if (evento.actionMasked == MotionEvent.ACTION_MOVE && ejeGesto == 0) {
-                val ax = kotlin.math.abs(dx); val ay = kotlin.math.abs(dy)
-                if (ay > umbralGesto && ay > ax * 1.25f) {
-                    ejeGesto = 2
-                    // Cancelar el toque del hijo, incluido su menú de tres puntos.
-                    val cancelacion = MotionEvent.obtain(evento)
-                    try {
-                        cancelacion.action = MotionEvent.ACTION_CANCEL
-                        super.dispatchTouchEvent(cancelacion)
-                    } finally { cancelacion.recycle() }
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                } else if (ax > umbralGesto && ax >= ay) ejeGesto = 1
-            }
-            if (ejeGesto == 2) {
-                when (evento.actionMasked) {
-                    MotionEvent.ACTION_UP -> {
-                        terminarGesto()
-                        if (kotlin.math.abs(dy) >= umbralGesto * 2f) alGestoVertical?.invoke(dy < 0f)
-                        ejeGesto = 0
-                    }
-                    MotionEvent.ACTION_CANCEL -> { terminarGesto(); ejeGesto = 0 }
-                }
-                return true
-            }
-        }
-        return try {
-            super.dispatchTouchEvent(evento)
-        } finally {
-            if (evento.actionMasked == MotionEvent.ACTION_UP ||
-                evento.actionMasked == MotionEvent.ACTION_CANCEL) {
-                terminarGesto()
-            }
-        }
-    }
-
-    private fun terminarGesto() {
-        if (!gestoActivo) return
-        gestoActivo = false
-        parent?.requestDisallowInterceptTouchEvent(false)
-        alTocar?.invoke(false)
-    }
-
-    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-        super.onScrollChanged(l, t, oldl, oldt)
-        if (l != oldl) alDesplazar?.invoke()
-    }
-
-    override fun onDetachedFromWindow() {
-        terminarGesto()
-        super.onDetachedFromWindow()
-    }
-}
 
 /** Presupuestos de caché, no una reserva de RAM ni un aumento del heap de Android. */
 internal object MemoriaBract {
@@ -374,7 +234,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private val vistasHD = ArrayList<Bitmap?>()
     private val presupuestoHD = MemoriaBract.reproduccion
     private var ladoHD = 0
-    private var ladoHDLimitado = 500
+    private var ladoHDLimitado = 780
     private var avisoCalidad = false
     private val celdas = ArrayList<LinearLayout>()
     private val miniaturas = ArrayList<ImageView>()
@@ -604,7 +464,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             separacionFotogramaUI)
     }
     // Alturas compactas del panel de capas; se conserva cada control.
-    private fun altoTarjetaCapaUI() = dp(42)
+    private fun altoTarjetaCapaUI() = dp(medidasUI.altoCapa)
     private fun pasoTarjetaCapaUI() = altoTarjetaCapaUI() + dp(2)
     private val restaurarUICompacta = ArrayList<() -> Unit>()
     private fun dp(n: Int) = (n * contexto.resources.displayMetrics.density).roundToInt()
@@ -629,13 +489,12 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
 
     // Tira independiente: nunca cambia de fotograma al deslizar las capas.
     private var panelCapas: LinearLayout? = null
-    private var asaCapas: TextView? = null
+    private var ventanaTiempo: VentanaTiempoBract? = null
     private var capasDesplegadas = false
     private var tiraCapas: LinearLayout? = null
     private var scrollCapas: android.widget.ScrollView? = null
     private var etiquetaCapas: TextView? = null
-    private var capaAnterior: Button? = null
-    private var capaSiguiente: Button? = null
+    private var eliminarCapa: Button? = null
     private var crearCapa: Button? = null
     private var ajustesCapas: Button? = null
     private var capasFotograma = -1
@@ -681,16 +540,110 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private val limiteFuentes = minOf(48L * MemoriaBract.MIB, Runtime.getRuntime().maxMemory()/6L)
     var modoMovimiento = false
         private set
+    // Rig independiente: utiliza las fuentes del motor existente y solo cambia sus matrices.
+    internal val motorHuesos = MotorHuesos()
+    private fun ligadoHueso(id: String) = motorHuesos.vinculado(id)
+    fun huesosEditables(): Boolean = formatoPistas && !enReproduccion && !navegando &&
+            exportacionVideo == null && arrastreCapa == null && !editor.operacionImagenPendiente()
+    private fun poseHueso(id: String, n: Int, pista: PistaMovimiento): PoseClaveBract? {
+        val original = pista.pose(n) ?: return null
+        if (!ligadoHueso(id)) return original
+        val (w,h)=editor.dimensionesVideo()
+        return motorHuesos.pose(id,n,w,h) ?: original
+    }
+    private fun marcasHuesos() {
+        for (h in motorHuesos.huesos.values) {
+            val claves = motorHuesos.clavesJerarquia(h.id)
+            val p = h.capa?.let { movimientos[it] } ?: continue
+            p.claves.clear()
+            p.claves[p.origen] = PoseClaveBract()
+            for (n in claves) if(n>=p.origen && n in fotogramas.indices) p.claves[n]=PoseClaveBract()
+        }
+    }
+    fun cambioHuesos(desde: Int = 0, hasta: Int = fotogramas.lastIndex, visual: Boolean = true) {
+        if(!huesosEditables()) return
+        motorHuesos.invalidar(); marcasHuesos(); editor.modificado=true
+        actualizarBotonQuitarClaveObjeto()
+        if(visual) { editor.mostrarVistaFotograma(null); invalidarMovimiento(desde,hasta) } else lienzo.invalidate()
+    }
+    fun vincularHueso() {
+        if(!huesosEditables() || !listo()) return
+        if(editor.preparandoRaster()) { aviso("Espera a que termine la preparación del dibujo"); return }
+        val h=motorHuesos.activo() ?: return
+        val id=idMovimiento() ?: return
+        if(h.capa==id) { aviso("La capa ya está vinculada"); return }
+        if((motorHuesos.clavesJerarquia(h.id).isNotEmpty() && (indice!=0 || !motorHuesos.reposoJerarquia(h.id))) || h.capa!=null || id in movimientos || ligadoHueso(id) ||
+            tramosObjeto.values.any { it.capa==id }) {
+            aviso("Vincula una capa sin movimiento previo antes de animar"); return
+        }
+        try {
+            if(!asegurarMovimiento()) return
+            h.capa=id; modoMovimiento=false; provisionalMovimiento=null
+            cambioHuesos()
+            aviso("Capa vinculada al hueso")
+        } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para vincular") }
+        catch (_: Exception) { aviso("No se pudo vincular la capa") }
+    }
+    fun desvincularHueso() {
+        if(!huesosEditables()) return
+        val h=motorHuesos.activo() ?: return
+        val id=h.capa ?: return
+        h.capa=null; movimientos.remove(id); quitarFuentes(id)
+        cambioHuesos()
+    }
+    fun dimensionesEsqueleto():Pair<Int,Int> = editor.dimensionesVideo()
+    fun eliminarHuesos(ids:Set<String>) {
+        if(!huesosEditables() || ids.isEmpty()) return
+        for(id in ids) {
+            val h=motorHuesos.huesos[id] ?: continue
+            val capa=h.capa ?: continue
+            h.capa=null; movimientos.remove(capa); quitarFuentes(capa)
+        }
+        if(motorHuesos.borrarIds(ids)) cambioHuesos()
+    }
+    fun seleccionHuesoActualizada() { actualizarBotonQuitarClaveObjeto() }
+    fun previsualizarHueso(e: EstadoHueso?) {
+        motorHuesos.previsualizar(e,indice)
+        if(!huesosEditables()) return
+        editor.mostrarVistaFotograma(null)
+        editor.mostrarMovimientos(movimientosPara(indice,true))
+        lienzo.invalidate()
+    }
+    fun mostrarPoseEsqueleto() {
+        if(!huesosEditables()) return
+        editor.mostrarVistaFotograma(null)
+        editor.mostrarMovimientos(movimientosPara(indice,true))
+        lienzo.invalidate()
+    }
+    fun guardarHueso(e: EstadoHueso) {
+        if(!huesosEditables()) { motorHuesos.previsualizar(null); return }
+        val h=motorHuesos.activo() ?: return
+        val desde=h.claves.lowerKey(indice) ?: 0
+        val hasta=h.claves.higherKey(indice) ?: fotogramas.lastIndex
+        motorHuesos.guardar(indice,e)
+        cambioHuesos(desde,hasta,motorHuesos.afectaCapas(h.id))
+    }
+    fun registrarHueso() {
+        val h=motorHuesos.activo() ?: return
+        guardarHueso(h.estado(indice))
+    }
+    fun quitarClaveHueso() {
+        if(!huesosEditables()) return
+        val h=motorHuesos.activo() ?: return
+        val desde=h.claves.lowerKey(indice) ?: 0
+        val hasta=h.claves.higherKey(indice) ?: fotogramas.lastIndex
+        if(motorHuesos.borrarClave(indice)) cambioHuesos(desde,hasta,motorHuesos.afectaCapas(h.id))
+    }
     private fun idMovimiento(): String? = pistas.getOrNull(pistaActiva)?.optString("id")
     private fun memoriaFuentes(): Long = fuentesMovimiento.values.sumOf { it.allocationByteCount.toLong() }
-    private fun poseEn(n: Int, id: String): PoseClaveBract? = movimientos[id]?.pose(n)
+    private fun poseEn(n: Int, id: String): PoseClaveBract? = movimientos[id]?.let { poseHueso(id,n,it) }
     private fun movimientosPara(n: Int, provisional: Boolean = false): Map<String, MovimientoCapaBract> {
         if (movimientos.isEmpty()) return emptyMap()
         val resultado = LinkedHashMap<String, MovimientoCapaBract>()
         for ((id, pista) in movimientos) {
             if (pistas.none { it.optString("id") == id }) continue
             val pose = (if (provisional && n == indice) provisionalMovimiento?.takeIf { it.first == id }?.second else null)
-                ?: pista.pose(n) ?: continue
+                ?: poseHueso(id,n,pista) ?: continue
             resultado[id] = MovimientoCapaBract(pose, fuentesMovimiento[FuenteClave(id, pista.origenEn(n))])
         }
         return resultado
@@ -734,8 +687,10 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private fun actualizarBotonQuitarClaveObjeto() {
         val o = tramoBarra()
         botonQuitarClaveObjeto?.apply {
-            visibility = if (o != null && formatoPistas) View.VISIBLE else View.GONE
-            val disponible = o != null && editarTramoObjeto(o) && o.claves.containsKey(indice)
+            val hueso = motorHuesos.activo()?.takeIf { it.capa==idMovimiento() }
+            visibility = if ((o != null || hueso != null) && formatoPistas) View.VISIBLE else View.GONE
+            val disponible = if(o != null) editarTramoObjeto(o) && o.claves.containsKey(indice)
+            else hueso != null && huesosEditables() && hueso.claves.containsKey(indice)
             isEnabled = disponible
             alpha = if (disponible) 1f else 0.45f
         }
@@ -743,7 +698,11 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
 
     private fun quitarClaveDesdeBarra() {
         if (navegando || tocandoTira || dedoEnLienzo || !listo()) return
-        val o = tramoBarra() ?: return
+        val o = tramoBarra()
+        if(o==null) {
+            if(motorHuesos.activo()?.capa==idMovimiento()) quitarClaveHueso()
+            return
+        }
         if (!editarTramoObjeto(o) || !o.claves.containsKey(indice)) return
         // Seleccionar la pista de la barra para que deshacer recupere su clave.
         if (editor.idObjetoEnEdicion() != o.id) editor.seleccionarObjetoDesdeBarra(o.id)
@@ -870,6 +829,13 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private val limiteTextoObjetos = 3_000_000L
     fun fotogramaObjetoActual(): Int = indice
     fun cantidadFotogramasObjeto(): Int = fotogramas.size
+    // Puente pequeño para la barra de poses del lienzo.
+    fun irFotogramaPose(n:Int) {
+        if(huesosEditables() && n in fotogramas.indices && n!=indice) cambiar(n)
+    }
+    fun fijarPoseCompleta() {
+        if(huesosEditables() && motorHuesos.fijarPose(indice)) cambioHuesos(visual=motorHuesos.huesos.values.any { it.capa!=null })
+    }
     fun fotogramaObjetoVisible(conVista: Boolean): Int = when {
         reproduciendo -> ultimoMostrado.takeIf { it >= 0 } ?: cursor
         preparando -> -1
@@ -1044,6 +1010,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private fun retirarMovimientosSinCapa() {
         val ids = pistas.map { it.optString("id") }.toSet()
         tramosObjeto.entries.removeAll { it.value.capa !in ids }
+        for (h in motorHuesos.huesos.values) if(h.capa?.let { it !in ids } == true) h.capa=null
+        motorHuesos.invalidar()
         val borrar = movimientos.keys.filter { it !in ids }
         if (borrar.isEmpty()) return
         for (id in borrar) { movimientos.remove(id); quitarFuentes(id) }
@@ -1121,6 +1089,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     }
     private fun iniciarTramoNuevo(): Boolean {
         val id = idMovimiento() ?: return false
+        if(ligadoHueso(id)) { aviso("Usa el panel de huesos para esta capa"); return false }
         val p = movimientos[id] ?: return asegurarMovimiento()
         if (pistas[pistaActiva].optBoolean("bloqueada",false) || !pistas[pistaActiva].optBoolean("visible",true)) return false
         if (indice <= (p.claves.lastEntry()?.key ?: -1)) { aviso("Ve a un fotograma posterior al último rombo"); return false }
@@ -1141,6 +1110,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if (pistas[pistaActiva].optBoolean("bloqueada",false) || !pistas[pistaActiva].optBoolean("visible",true)) {
             aviso("Desbloquea y muestra la capa para animarla"); return false
         }
+        if(ligadoHueso(id)) { aviso("Usa el panel de huesos para esta capa"); return false }
         movimientos[id]?.let {
             if (indice < it.origen) { aviso("Ve al inicio del movimiento o a un fotograma posterior"); return false }
             return true
@@ -1202,6 +1172,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if (!listo()) return
         val id = idMovimiento() ?: return
         if (pistas[pistaActiva].optBoolean("bloqueada",false)) { aviso("Desbloquea la capa"); return }
+        if(ligadoHueso(id)) { aviso("Usa el panel de huesos para las claves de esta capa"); return }
         val pista = movimientos[id]
         if (pista == null) { alternarMovimiento(); return }
         val n = indice
@@ -1256,6 +1227,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }.show()
     }
     private fun desplazarClaves(n: Int, eliminar: Boolean) {
+        motorHuesos.desplazar(n,eliminar)
         if (movimientos.isEmpty()) return
         fun desplazar(i: Int) = if (i >= n) i + (if (eliminar) -1 else 1) else i
         val borrar = ArrayList<String>()
@@ -1272,7 +1244,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             pista.tramos.clear(); pista.tramos.putAll(segmentos)
             pista.claves.clear(); pista.claves.putAll(nuevas)
         }
-        for (id in borrar) movimientos.remove(id)
+        for (id in borrar) { movimientos.remove(id); motorHuesos.huesos.values.filter { it.capa==id }.forEach { it.capa=null } }
         // Desplazar también las fuentes ya preparadas, sin reconstruir imágenes.
         val guardadas = fuentesMovimiento.toMap(); limpiarFuentesMovimiento()
         for ((k,b) in guardadas) if (!eliminar || k.n != n) {
@@ -1951,47 +1923,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }.show()
     }
 
-    private fun eliminarPistasVacias() {
-        if (!formatoPistas || !listo() || pistas.size <= 1) return
-        try {
-            capturarActual(false, false)
-            val ocupadas = HashSet<String>()
-            for (f in fotogramas) {
-                val cs = listaPista(documentoPista(f))
-                for (i in 0 until cs.length()) {
-                    val c = cs.getJSONObject(i)
-                    // Si el contenido es desconocido, conservarlo por seguridad.
-                    val trazos = c.optJSONArray("trazos")
-                    if (trazos == null || trazos.length() > 0) ocupadas.add(c.getString("id"))
-                }
-            }
-            ocupadas.addAll(tramosObjeto.values.map { it.capa })
-            val elegida = pistas[pistaActiva].getString("id")
-            val quitar = pistas.filter { it.getString("id") !in ocupadas && !it.optBoolean("bloqueada", false) }
-                .map { it.getString("id") }.toMutableSet()
-            if (quitar.size == pistas.size) quitar.remove(elegida)
-            if (quitar.isEmpty()) { aviso("No hay capas vacías que eliminar"); return }
-            val firma = firmaPistas()
-            val originales = fotogramas.toList()
-            AlertDialog.Builder(contexto).setTitle("Eliminar capas vacías")
-                .setMessage("Se quitarán ${quitar.size} capas sin dibujos en ningún fotograma. Las capas con dibujos y las bloqueadas se conservan.")
-                .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar") { _, _ ->
-                    if (!listo() || firma != firmaPistas() || datosPendientes || originales != fotogramas) {
-                        aviso("La animación cambió. Vuelve a comprobar las capas vacías."); return@setPositiveButton
-                    }
-                    val anteriores = pistas.toList(); val activaAnterior = pistaActiva
-                    try {
-                        pistas.removeAll { it.getString("id") in quitar }
-                        pistaActiva = pistas.indexOfFirst { it.getString("id") == elegida }.takeIf { it >= 0 }
-                            ?: activaAnterior.coerceAtMost(pistas.lastIndex)
-                        aplicarPistas(fotogramas.map { normalizarPista(it) })
-                    } catch (_: Exception) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("No se pudieron eliminar las capas") }
-                    catch (_: OutOfMemoryError) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("Memoria insuficiente") }
-                }.show()
-        } catch (_: Exception) { aviso("No se pudieron comprobar las capas vacías") }
-        catch (_: OutOfMemoryError) { aviso("Memoria insuficiente") }
-    }
-
     private fun menuCapas() {
         if (!formatoPistas || !listo()) return
         val opciones = mutableListOf<Pair<String, () -> Unit>>(
@@ -2019,10 +1950,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         caja.addView(nombre)
         AlertDialog.Builder(contexto).setTitle("Propiedades de la capa").setView(caja)
             .setNegativeButton("Cancelar",null)
-            .setNeutralButton("Eliminar capa") { _, _ -> eliminarPistaCompleta(pistas.indexOfFirst { it.optString("id") == id }) }
             .setPositiveButton("Guardar") { _, _ -> modificarMetaPista(pistas.indexOfFirst { it.optString("id") == id }, nombre = nombre.text.toString()) }.show()
     }
-    fun abrirPanelDeAnimaciones(): Boolean { if (!formatoPistas || panelCapas == null) return false; mostrarPanelCapas(true); return true }
+    fun abrirPanelDeAnimaciones(): Boolean { if (!formatoPistas || panelCapas == null) return false; mostrarPanelCapas(true); ventanaTiempo?.expandirCompleta(); ventanaTiempo?.post { ventanaTiempo?.fullScroll(View.FOCUS_DOWN) }; return true }
 
 
     private fun marcarDestinoCapa(destino: Int) {
@@ -2179,8 +2109,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             editor.previsualizarOpacidadCapa(-1, null)
         }
         contenedor.visibility = if (abrir) View.VISIBLE else View.GONE
-        asaCapas?.text = if (abrir) "⌄" else "⌃"
-        asaCapas?.contentDescription = if (abrir) "Ocultar capas" else "Mostrar capas"
         principal.removeCallbacks(actualizarCapas)
         if (abrir) {
             // Nunca mostrar capas de un fotograma anterior.
@@ -2199,41 +2127,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
 
     private fun montarCapas(destino: LinearLayout) {
         capasDesplegadas = false
-        val asa = TextView(contexto).apply {
-            text = "⌃"; textSize = 18f; gravity = Gravity.CENTER
-            setTextColor(gris); contentDescription = "Mostrar capas"
-            setBackgroundColor(fondo)
-            setOnClickListener { mostrarPanelCapas(!capasDesplegadas) }
-            var yInicial = 0f
-            var xInicial = 0f
-            val umbral = android.view.ViewConfiguration.get(contexto).scaledTouchSlop
-            setOnTouchListener { v, e ->
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        yInicial = e.rawY; xInicial = e.rawX
-                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> true
-                    MotionEvent.ACTION_UP -> {
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                        val dy = e.rawY - yInicial
-                        val dx = e.rawX - xInicial
-                        if (kotlin.math.abs(dy) >= umbral && kotlin.math.abs(dy) > kotlin.math.abs(dx))
-                            mostrarPanelCapas(dy < 0f)
-                        else if (kotlin.math.abs(dy) < umbral && kotlin.math.abs(dx) < umbral)
-                            v.performClick()
-                        true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        v.parent?.requestDisallowInterceptTouchEvent(false); true
-                    }
-                    else -> true
-                }
-            }
-        }
-        asaCapas = asa
-        destino.addView(asa, LinearLayout.LayoutParams(-1, dp(20)))
         val contenedor = LinearLayout(contexto).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -2242,7 +2135,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         destino.addView(contenedor, LinearLayout.LayoutParams(-1, -2))
         val encabezado = fila()
         etiquetaCapas = TextView(contexto).apply {
-            text = "Capas · frente arriba"; textSize = 10f; setTextColor(gris)
+            text = "Capas"; textSize = 11f; setTextColor(gris)
             maxLines = 1; gravity = Gravity.CENTER_VERTICAL
         }
         encabezado.addView(requireNotNull(etiquetaCapas), LinearLayout.LayoutParams(0, dp(30), 1f))
@@ -2275,16 +2168,15 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             visibility = View.GONE
             addView(requireNotNull(tiraCapas), FrameLayout.LayoutParams(-1, -2))
         }
-        contenedor.addView(requireNotNull(scrollCapas), LinearLayout.LayoutParams(-1, pasoTarjetaCapaUI() * 2))
+        contenedor.addView(requireNotNull(scrollCapas), LinearLayout.LayoutParams(-1, pasoTarjetaCapaUI() * medidasUI.filasCapas))
     }
 
     private fun controlesCapas() {
         val habilitado = capasDisponibles()
-        val activa = datosCapas.indexOfFirst { it.activa }
         crearCapa?.isEnabled = habilitado && (!formatoPistas || pistas.size < CapasDibujo.LIMITE_CAPAS)
         ajustesCapas?.isEnabled = habilitado
-        capaAnterior?.isEnabled = habilitado && activa > 0
-        capaSiguiente?.isEnabled = habilitado && activa >= 0 && activa < datosCapas.lastIndex
+        eliminarCapa?.isEnabled = habilitado && formatoPistas && pistas.size > 1 &&
+                pistas.getOrNull(pistaActiva)?.optBoolean("bloqueada", false) == false
         for (tarjeta in tarjetasCapas) tarjeta.isEnabled = habilitado
         for (ojo in ojosCapas) ojo.isEnabled = habilitado && formatoPistas
         for (candado in candadosCapas) candado.isEnabled = habilitado && formatoPistas
@@ -2422,7 +2314,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }
         }
         scrollCapas?.layoutParams?.let { p ->
-            val altura = nuevas.size.coerceIn(1, 2) * pasoTarjetaCapaUI()
+            val altura = nuevas.size.coerceIn(1, medidasUI.filasCapas) * pasoTarjetaCapaUI()
             if (p.height != altura) { p.height = altura; scrollCapas?.layoutParams = p }
         }
         for (i in nuevas.indices) {
@@ -2520,28 +2412,21 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         encabezadoTiempo.addView(requireNotNull(etiqueta), LinearLayout.LayoutParams(-1, -2))
         herramientas.addView(encabezadoTiempo, LinearLayout.LayoutParams(0, dp(40), 1f))
         motorAudio.montarBotones(herramientas)
-        val plegar = boton("⌄", "Ocultar línea de tiempo") {}.apply { textSize=18f }
-        plegar.setOnClickListener {
-            if (tocandoTira || dedoEnLienzo || arrastreCapa != null || ajustandoOpacidad) return@setOnClickListener
-            val ocultar = cuerpoTiempo.visibility == View.VISIBLE
-            if (ocultar) {
-                barraObjeto?.cancelarArrastre()
-                mostrarPanelCapas(false)
-            }
-            cuerpoTiempo.visibility = if (ocultar) View.GONE else View.VISIBLE
-            plegar.text = if (ocultar) "⌃" else "⌄"
-            plegar.contentDescription = if (ocultar) "Mostrar línea de tiempo" else "Ocultar línea de tiempo"
-            if (!ocultar) cuerpoTiempo.post {
-                if (panel === nuevo && !navegando && !tocandoTira) {
-                    ajustarAnchoTira()
-                    desplazarASeleccion(if (reproduciendo) cursor else indice)
-                    barraObjeto?.invalidate(); motorAudio.invalidarBarrasAudio()
-                }
-            }
+        val barraAltura = crearBarraAjusteTiempoBract(contexto)
+        val ventana = VentanaTiempoBract(contexto) {
+            // Solo usar espacio disponible, preservando una zona de dibujo.
+            val disponible = lienzo.height + (ventanaTiempo?.height ?: 0)
+            (disponible - dp(96)).coerceAtLeast(dp(48))
         }
-        herramientas.agregarBoton(plegar,40)
+        ventanaTiempo = ventana
+        ventana.addView(cuerpoTiempo, FrameLayout.LayoutParams(-1, -2))
+        instalarArrastreTiempoBract(barraAltura, ventana) {
+            !enReproduccion && !navegando && !tocandoTira && !dedoEnLienzo &&
+                    arrastreCapa == null && !ajustandoOpacidad
+        }
+        nuevo.addView(barraAltura, LinearLayout.LayoutParams(-1, dp(20)))
         nuevo.addView(herramientas)
-        nuevo.addView(cuerpoTiempo, LinearLayout.LayoutParams(-1,-2))
+        nuevo.addView(ventana, LinearLayout.LayoutParams(-1, -2))
         etiquetaDiagnostico = TextView(contexto).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#E8B95F"))
@@ -2602,11 +2487,10 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        desplazador = TiraDeslizable(contexto).apply {
+        desplazador = TiraDeslizableTiempoBract(contexto).apply {
             isHorizontalScrollBarEnabled = true
             isScrollbarFadingEnabled = false
-            contentDescription = "Desliza horizontalmente para elegir un fotograma; hacia arriba para mostrar capas, hacia abajo para ocultarlas"
-            alGestoVertical = { abrir -> mostrarPanelCapas(abrir) }
+            contentDescription = "Desliza horizontalmente para elegir un fotograma"
             isFillViewport = false
             isSmoothScrollingEnabled = true
             layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -2668,7 +2552,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         montarCapas(cuerpoTiempo)
         raiz.addView(nuevo, LinearLayout.LayoutParams(-1, -2))
         panel = nuevo
-        compactarControlesSuperiores(raiz, posicion)
+        mostrarPanelCapas(true)
+        compactarControlesTiempoBract(raiz, posicion, contexto, restaurarUICompacta, ::dp)
         instalarCompartirVideo(raiz, posicion)
         aperturaHasta = SystemClock.uptimeMillis() + 650L
         programarCapas(700L)
@@ -2687,83 +2572,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }
         }
         return true
-    }
-
-    /** Reduce controles existentes sin sustituir sus acciones, iconos ni padres.
-     * Solo filas reconocibles del editor, nunca el lienzo, ni ventanas o paletas. */
-    private fun compactarControlesSuperiores(raiz: LinearLayout, posicion: Int) {
-        restaurarUICompacta.clear()
-        fun compactarFila(f: LinearLayout) {
-            if (f.orientation != LinearLayout.HORIZONTAL) return
-            if ((0 until f.childCount).none { f.getChildAt(it) is Button }) return
-            val izq=f.paddingLeft; val sup=f.paddingTop; val der=f.paddingRight; val inf=f.paddingBottom
-            restaurarUICompacta.add { f.setPadding(izq,sup,der,inf) }
-            f.setPadding(minOf(izq,dp(4)),minOf(sup,dp(2)),minOf(der,dp(4)),minOf(inf,dp(2)))
-            for (i in 0 until f.childCount) {
-                val b=f.getChildAt(i) as? Button ?: continue
-                val lp=b.layoutParams as? LinearLayout.LayoutParams ?: continue
-                // Si una fila usa pesos o parámetros especiales, conservarlos.
-                if (lp.weight > 0f || lp.width == -1 || lp.height == 0) continue
-                val minW=b.minimumWidth; val minH=b.minimumHeight
-                val minTextoW=b.minWidth; val minTextoH=b.minHeight
-                val pl=b.paddingLeft; val pt=b.paddingTop; val pr=b.paddingRight; val pb=b.paddingBottom
-                val px=b.textSize
-                val iconos=b.compoundDrawables
-                val limites=iconos.map { it?.let { d -> android.graphics.Rect(d.bounds) } }
-                restaurarUICompacta.add {
-                    b.layoutParams=lp; b.minimumWidth=minW; b.minimumHeight=minH
-                    b.minWidth=minTextoW; b.minHeight=minTextoH
-                    b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,px)
-                    b.setPadding(pl,pt,pr,pb)
-                    for (j in iconos.indices) limites[j]?.let { iconos[j]?.setBounds(it) }
-                    b.setCompoundDrawables(iconos[0],iconos[1],iconos[2],iconos[3])
-                }
-                val compacto=LinearLayout.LayoutParams(lp)
-                compacto.height=dp(if (b.text.isNotEmpty() && (iconos[1]!=null || iconos[3]!=null)) 46 else 40)
-                if (compacto.width>0 && b.text.length<=2) compacto.width=maxOf(dp(40),minOf(compacto.width,dp(56)))
-                compacto.marginEnd=minOf(lp.marginEnd,dp(3))
-                b.layoutParams=compacto
-                b.minimumHeight=0; b.minHeight=0
-                b.minimumWidth=dp(40); b.minWidth=dp(40)
-                b.setPadding(minOf(pl,dp(5)),0,minOf(pr,dp(5)),0)
-                b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,minOf(px,12f*contexto.resources.displayMetrics.scaledDensity))
-                for (d in iconos) if(d!=null) {
-                    val w=d.bounds.width(); val h=d.bounds.height()
-                    if(w>0 && h>0) {
-                        val factor=minOf(1f,dp(22).toFloat()/maxOf(w,h))
-                        d.setBounds(0,0,(w*factor).roundToInt().coerceAtLeast(1),(h*factor).roundToInt().coerceAtLeast(1))
-                    }
-                }
-                b.setCompoundDrawables(iconos[0],iconos[1],iconos[2],iconos[3])
-            }
-        }
-        var filasSuperiores = 0
-        for (i in 0 until posicion) {
-            // getChildAt puede devolver null: conservar una referencia no nula.
-            val v: View = raiz.getChildAt(i) ?: continue
-            val f = when (v) {
-                is LinearLayout -> v
-                is HorizontalScrollView -> v.getChildAt(0) as? LinearLayout
-                else -> null
-            } ?: continue
-            if (f.orientation != LinearLayout.HORIZONTAL ||
-                (0 until f.childCount).none { f.getChildAt(it) is Button }) continue
-            compactarFila(f)
-            filasSuperiores++
-            if (filasSuperiores == 2) {
-                // Separar herramientas del encabezado, no del borde de la pantalla.
-                val original = v.layoutParams as? LinearLayout.LayoutParams
-                if (original != null) {
-                    val ajustado = LinearLayout.LayoutParams(original)
-                    ajustado.setMargins(original.leftMargin, original.topMargin + dp(8),
-                        original.rightMargin, original.bottomMargin)
-                    ajustado.marginStart = original.marginStart
-                    ajustado.marginEnd = original.marginEnd
-                    restaurarUICompacta.add { v.layoutParams = original }
-                    v.layoutParams = ajustado
-                }
-            }
-        }
     }
 
     /** Icono nativo en el encabezado; no ocupa espacio en el lienzo ni en la tira. */
@@ -3366,7 +3174,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 @androidx.annotation.WorkerThread
                 override fun run() {
                     val resultado = try {
-                        lote.map { b -> b to codificarMiniatura(b, limite) }
+                        lote.map { b -> b to DatosLineaTiempo.codificarMiniatura(b, limite) }
                     } catch (_: OutOfMemoryError) {
                         emptyList<Pair<Bitmap, String?>>()
                     } catch (_: Exception) {
@@ -3450,11 +3258,11 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 override fun run() {
                     val resultado = try {
                         lote.map { (i, texto) ->
-                            val b = leerMiniaturaGuardada(texto, maxOf(lado, objetivoHD), limite)
+                            val b = DatosLineaTiempo.leerMiniaturaGuardada(texto, maxOf(lado, objetivoHD), limite)
                             val par = b?.let {
-                                val mini = reducirVista(it, lado)
+                                val mini = DatosLineaTiempo.reducirVista(it, lado)
                                 val hd = if (maxOf(it.width, it.height) >= objetivoHD)
-                                    reducirVista(it, objetivoHD) else null
+                                    DatosLineaTiempo.reducirVista(it, objetivoHD) else null
                                 mini to hd
                             }
                             Triple(i, texto, par)
@@ -3551,7 +3359,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                         if (vista != null && vistasHD[vecino] == null && maxOf(vista.width, vista.height) <= ladoHD.coerceAtLeast(1)) {
                             registrarVistaHD(vecino, vista)
                             if (vistas[vecino] == null) {
-                                vistas[vecino] = reducirVista(vista, ladoVista)
+                                vistas[vecino] = DatosLineaTiempo.reducirVista(vista, ladoVista)
                                 actualizarCelda(vecino)
                             }
                             programarCodificacion()
@@ -3602,7 +3410,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val posible = minOf(maximo, editor.ladoVistaReproduccion(pixeles))
         // Escalones para no redimensionar toda la caché al agregar cada fotograma.
         val escalones = intArrayOf(2048, 1920, 1600, 1440, 1280, 1080, 960,
-            800, 720, 640, 512, 500, 480, 384, 320, 256, 224, 160, 128, 96, 64)
+            800, 780, 720, 640, 512, 500, 480, 384, 320, 256, 224, 160, 128, 96, 64)
         val nuevoLado = if (posible == maximo) posible
         else escalones.firstOrNull { it <= posible } ?: posible
         if (nuevoLado == ladoHD) return
@@ -3661,7 +3469,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 catch (_: Exception) { }
             }
             if (vistaPendiente || vistas[indice] == null) {
-                vistas[indice] = vistasHD[indice]?.let { reducirVista(it, ladoVista) }
+                vistas[indice] = vistasHD[indice]?.let { DatosLineaTiempo.reducirVista(it, ladoVista) }
                     ?: editor.capturarVistaFotograma(ladoVista)
                 miniaturasDatos[indice] = null
                 vistaPendiente = false
@@ -4062,7 +3870,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             val c = par?.second
             val trazos = c?.optJSONArray("trazos")
             val pista = movimientos[id]
-            val pose = pista?.pose(n)
+            val pose = pista?.let { poseHueso(id,n,it) }
             val fuente = if (pose != null && pista != null) fuentesMovimiento[FuenteClave(id,pista.origenEn(n))] else null
             if (trazos == null || trazos.length() == 0) {
                 // El origen se hereda únicamente si no hay dibujo propio.
@@ -4123,7 +3931,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                     val cantidad = p.solicitudes.size
                     if (cantidad > 0) {
                         val pixeles = p.presupuesto / (4L*cantidad)
-                        p.lado = minOf(960,editor.ladoVistaReproduccion(pixeles.coerceAtLeast(1L)))
+                        p.lado = minOf(ladoHDLimitado,editor.ladoVistaReproduccion(pixeles.coerceAtLeast(1L)))
                         if (p.lado < 192) { fallbackPlayContinuo(); return }
                     } else p.lado = 1
                 }
@@ -4198,11 +4006,14 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val resolucion=opciones(listOf("1080p · Full HD", "720p · HD"))
         texto("Fotogramas por segundo del video")
         val valores=listOf(fps,24,30,60).distinct()
-        val velocidad=opciones(valores.map { "$it FPS" + if(it==fps) " · proyecto" else " · interpolado" })
+        val velocidad=opciones(valores.map { "$it FPS" + if(it==fps) " · proyecto" else " · mismo ritmo del proyecto" })
         if (fps<24) velocidad.setSelection(valores.indexOf(24))
-        texto("MP4 / H.264 · sin audio · fondo transparente se guarda blanco. El proyecto no cambia." +
-                if(motorAudio.hayAudio) " Las pistas se escuchan en el editor; todavía no se incluyen en el MP4." else "")
-        AlertDialog.Builder(contexto).setTitle("Exportar video").setView(caja).setNegativeButton("Cancelar",null)
+        texto("MP4 / H.264 · audio AAC · fondo transparente se guarda blanco. El proyecto no cambia.")
+        val desplazamiento = android.widget.ScrollView(contexto).apply {
+            isFillViewport = true
+            addView(caja)
+        }
+        AlertDialog.Builder(contexto).setTitle("Exportar video").setView(desplazamiento).setNegativeButton("Cancelar",null)
             .setPositiveButton("Exportar") { _,_ ->
                 val nom=nombre.text.toString().trim().removeSuffix(".mp4").replace(Regex("[^\\p{L}\\p{N} ._-]"),"_").take(80).ifBlank { "BractAnimovia" }
                 iniciarVideo(nom,if(resolucion.selectedItemPosition==0) 1080 else 720,valores[velocidad.selectedItemPosition])
@@ -4216,6 +4027,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val ordenCapas: List<String>
         val objetos: List<ObjetoVideoBract>
         val antiguos: Map<String,PistaMovimiento>
+        val rigExportacion = MotorHuesos()
+        val dimensionesRig = editor.dimensionesVideo()
         val fuentes: Map<FuenteClave,Bitmap>
         try {
             capturarActual(false,false)
@@ -4228,6 +4041,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 ObjetoVideoBract(copia,opacidadTramoObjeto(o.capa))
             }
             antiguos=movimientos.mapValues { (_,p) -> PistaMovimiento(p.origen,p.curva,java.util.TreeMap(p.claves),java.util.TreeMap(p.tramos)) }
+            rigExportacion.cargar(motorHuesos.json(),fotogramas.size)
             fuentes=HashMap(fuentesMovimiento)
         } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para exportar"); return }
         catch (e: Exception) { aviso(e.message ?: "No se pudo preparar el video"); return }
@@ -4235,6 +4049,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val escala=minOf(calidad.toDouble()/minOf(w0,h0), (calidad*16.0/9.0)/maxOf(w0,h0))
         val w=(w0*escala/2).roundToInt().coerceAtLeast(1)*2
         val h=(h0*escala/2).roundToInt().coerceAtLeast(1)*2
+        val clipsExportacion = JSONObject().also { motorAudio.guardarEn(it) }
         val fpsOrigen=fps
         val total= ((datos.size.toLong()*fpsSalida+fpsOrigen-1)/fpsOrigen).toInt().coerceAtLeast(1)
         exportacionVideo=cancelado
@@ -4267,6 +4082,15 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 }
             }
         }
+        val renderVideo = try {
+            editor.crearRenderVideo()
+        } catch (_: OutOfMemoryError) {
+            terminar("Memoria insuficiente. Prueba 720p", null)
+            return
+        } catch (e: Exception) {
+            terminar(e.message ?: "No se pudo preparar el renderizador", null)
+            return
+        }
         try { Thread({
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -4274,10 +4098,10 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                     check(android.os.Build.VERSION.SDK_INT >= 29) { "Exportar a galería requiere Android 10 o posterior" }
                     CodificadorVideoBract.exportar(app,nombre,w,h,fpsSalida,total,cancelado,
                         pintar={ i,b ->
-                            val tiempo=(i.toDouble()*fpsOrigen/fpsSalida).toFloat()
-                            val n=tiempo.toInt().coerceIn(0,datos.lastIndex)
+                            val n=(i.toLong()*fpsOrigen/fpsSalida).toInt().coerceIn(0,datos.lastIndex)
+                            val tiempo=n.toFloat()
                             val poses=LinkedHashMap<String,MovimientoCapaBract>()
-                            for ((id,p) in antiguos) p.pose(tiempo)?.let { poses[id]=MovimientoCapaBract(it,fuentes[FuenteClave(id,p.origenEn(n))]) }
+                            for ((id,p) in antiguos) p.pose(tiempo)?.let { poses[id]=MovimientoCapaBract(rigExportacion.pose(id,n,dimensionesRig.first,dimensionesRig.second) ?: it,fuentes[FuenteClave(id,p.origenEn(n))]) }
                             render.render(datos[n],b,poses,objetos,n,tiempo)
                         }, avance={ n -> if(n==total || n%maxOf(1,fpsSalida/4)==0) ui.post {
                             if(ventana.isShowing && !cancelado.get()) {
@@ -4292,11 +4116,15 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             } catch (e: java.util.concurrent.CancellationException) { terminar(null,null) }
             catch (_: OutOfMemoryError) { terminar("Memoria insuficiente. Prueba 720p",null) }
             catch (e: Exception) { android.util.Log.e("BractVideo","Exportación",e); terminar("No se pudo exportar: "+(e.message ?: "error del codificador"),null) }
-        },"Bract-ExportarMP4").start() } catch (_: Throwable) { terminar("No se pudo iniciar la exportación",null) }
+        },"Bract-ExportarMP4").start() } catch (_: Throwable) {
+            runCatching { renderVideo.close() }
+            terminar("No se pudo iniciar la exportación",null)
+        }
     }
 
     private fun reproducir() {
         if (!listo()) return
+        motorHuesos.previsualizar(null)
         if(motorAudio.importandoAudio) { aviso("Termina de importar el audio"); return }
         editor.cancelarIdentificacionObjeto()
         try { capturarActual() }
@@ -4406,13 +4234,13 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             val paso = relojFrames / 1000L
             cursor = (paso % fotogramas.size).toInt()
             // Una sola muestra del reloj para la exposición y las matrices.
-            val tiempo = cursor + (relojFrames % 1000L) / 1000f
+            val tiempo = cursor.toFloat()
             tiempoObjetosPlay = tiempo
             val escenas = escenasPlay
             if (escenas != null) {
                 // Evitar deriva: partir siempre del tiempo transcurrido real.
                 val poses = LinkedHashMap<String, PoseClaveBract>()
-                for ((id,pista) in movimientos) pista.pose(tiempo)?.let { poses[id]=it }
+                for ((id,pista) in movimientos) poseHueso(id,cursor,pista)?.let { poses[id]=it }
                 editor.mostrarEscenaPlay(escenas[cursor],poses)
             }
             if (cursor != ultimoMostrado) {
@@ -4520,7 +4348,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         // El Handler pertenece exclusivamente a esta línea de tiempo.
         limpiezaPanelPendiente?.let { principal.removeCallbacks(it) }
         principal.removeCallbacksAndMessages(null)
-        (desplazador as? TiraDeslizable)?.let {
+        (desplazador as? TiraDeslizableTiempoBract)?.let {
             it.alTocar = null; it.alDesplazar = null; it.alGestoVertical = null
         }
         scrollCapas?.removeCallbacks(avanzarArrastreCapa)
@@ -4538,9 +4366,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         miniPistas.clear(); destinosNormalizados.clear(); fallosVistasHD.clear(); miniaturasFallidas.clear()
         fallosCodificacion.clear()
         vistaPendiente = true
-        panelCapas = null; asaCapas = null; capasDesplegadas = false
+        panelCapas = null; ventanaTiempo = null; capasDesplegadas = false
         tiraCapas = null; scrollCapas = null; etiquetaCapas = null
-        capaAnterior = null; capaSiguiente = null; crearCapa = null; ajustesCapas = null
+        eliminarCapa = null; crearCapa = null; ajustesCapas = null
         tarjetasCapas.clear(); imagenesCapas.clear(); nombresCapas.clear()
         ojosCapas.clear(); candadosCapas.clear(); opacidadesCapas.clear(); porcentajesCapas.clear(); ajustandoOpacidad = false; botonesCebolla.clear()
         datosCapas = emptyList(); capasFotograma = -1
@@ -4789,6 +4617,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             put("bract_linea_tiempo", 1); put("fps", fps); put("actual", indice); put("fotogramas", lista)
             put("miniaturas", mini)
             put("movimientos", serializarMovimientos())
+            put("huesos_v1",motorHuesos.json())
             motorAudio.guardarEn(this)
             put("tramos_objeto_v1",JSONArray().apply { tramosObjeto.values.forEach { put(it.json()) } })
             put("piel_cebolla", JSONObject().apply {
@@ -4833,6 +4662,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val antesDeNormalizar = nuevos.toList()
         prepararPistas(nuevos, objeto?.optJSONArray("capas_animacion"), objeto?.optInt("capa_animacion_activa", 0) ?: 0)
         cargarMovimientos(if (esAnimacion) objeto?.optJSONArray("movimientos") else null, nuevos.size)
+        motorHuesos.cargar(if(esAnimacion) objeto?.optJSONArray("huesos_v1") else null,nuevos.size)
+        for(h in motorHuesos.huesos.values) if(h.capa?.let { it !in movimientos.keys } == true) h.capa=null
         cargarTramosObjeto(if(esAnimacion) objeto?.optJSONArray("tramos_objeto_v1") else null,nuevos.size)
         if (esAnimacion) objeto?.optJSONObject("piel_cebolla")?.let { c ->
             cebollaGeneral = c.optBoolean("general", true)
@@ -4855,7 +4686,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             vistas.add(null); vistasHD.add(null)
             miniaturasDatos.add(mini?.optString(i, "")?.takeIf { movimientos.isEmpty() && antesDeNormalizar[i] == nuevos[i] && it.isNotEmpty() && it.length <= maxMiniaturaTexto })
         }
-        ladoHD = 0; ladoHDLimitado = 500; avisoCalidad = false
+        ladoHD = 0; ladoHDLimitado = 780; avisoCalidad = false
         ajustarPresupuestoHD()
         activarIndice(nuevoIndice, false)
         editor.modificado = false
@@ -4865,6 +4696,12 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         programarVistasPendientes(500L)
     }
 }
+
+
+
+
+
+
 
 
 

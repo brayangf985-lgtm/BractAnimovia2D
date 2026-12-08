@@ -1,4 +1,3 @@
-
 package com.example.bractanimovia2d
 
 import android.os.Bundle
@@ -738,12 +737,6 @@ class MainActivity : AppCompatActivity() {
             principal
         ) {}
 
-        val bBorrar = botonIcono(
-            "borrador",
-            "Borrador",
-            panel
-        ) {}
-
         val bFiguras = botonIcono(
             "figuras",
             "Figuras",
@@ -756,25 +749,7 @@ class MainActivity : AppCompatActivity() {
             panel
         ) {}
 
-        val bGota = botonIcono(
-            "gota",
-            "Cuentagotas",
-            panel
-        ) {}
-
-        val bMover = botonIcono(
-            "mano",
-            "Mover",
-            panel,
-            true
-        ) {}
-
-        val bRelleno = botonIcono(
-            "contorno",
-            "Contorno",
-            panel,
-            true
-        ) {}
+        val bSeleccionar = botonIcono("seleccion", "Seleccionar y mover", panel) {}
 
         val nombresFigura = arrayOf(
             "Línea recta",
@@ -802,15 +777,15 @@ class MainActivity : AppCompatActivity() {
 
         fun refrescar() {
 
-            val elegido = when (lienzo.herramienta) {
+            val elegido = if (lienzo.seleccionActiva()) bSeleccionar else when (lienzo.herramienta) {
 
                 "pincel" -> bPincel
 
-                "borrador" -> bBorrar
+                "borrador" -> bPincel
 
-                "mover" -> bMover
+                "mover" -> bSeleccionar
 
-                "gota" -> bGota
+                "gota" -> null
 
                 "cubo" -> bCubo
 
@@ -819,10 +794,8 @@ class MainActivity : AppCompatActivity() {
 
             for (b in listOf(
                 bPincel,
-                bBorrar,
                 bFiguras,
-                bMover,
-                bGota,
+                bSeleccionar,
                 bCubo
             )) {
 
@@ -837,46 +810,13 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            bRelleno.text =
-
-                if (lienzo.relleno)
-
-                    "Relleno"
-
-                else
-
-                    "Contorno"
-
-            bRelleno.setCompoundDrawables(
-
-                iconoVisual(
-
-                    if (lienzo.relleno)
-
-                        "solido"
-
-                    else
-
-                        "contorno"
-                ),
-
-                null,
-                null,
-                null
-            )
-
-            bRelleno.background = superficie(
-
-                if (lienzo.relleno)
-
-                    principal
-
-                else
-
-                    panel,
-
-                12
-            )
+            bPincel.setCompoundDrawables(null, iconoVisual(
+                if (lienzo.herramienta == "borrador") "borrador" else "pincel"
+            ), null, null)
+            bPincel.contentDescription = "Pincel y borrador; mantener para opciones"
+            bSeleccionar.setCompoundDrawables(null, iconoVisual(
+                if (lienzo.herramienta == "mover") "mano" else "seleccion"
+            ), null, null)
 
             estado.text = when (lienzo.herramienta) {
 
@@ -921,30 +861,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // BORRADOR
-
-        bBorrar.setOnClickListener {
-
-            lienzo.herramienta = "borrador"
-
-            refrescar()
-        }
-
         // FIGURAS GEOMETRICAS
 
         bFiguras.setOnClickListener {
-
-            menuVisual(
-                "Figuras geométricas",
-                nombresFigura,
-                clavesFigura
-            ) {
-
-                lienzo.herramienta =
-                    clavesFigura[it]
-
-                refrescar()
+            val opciones = ArrayList<Triple<String, String, () -> Unit>>()
+            for (i in clavesFigura.indices) {
+                opciones.add(Triple(clavesFigura[i], nombresFigura[i], {
+                    lienzo.herramienta = clavesFigura[i]
+                    refrescar()
+                }))
             }
+            opciones.add(Triple(if (lienzo.relleno) "solido" else "contorno",
+                if (lienzo.relleno) "Cambiar a contorno" else "Cambiar a relleno", {
+                    lienzo.relleno = !lienzo.relleno
+                    if (lienzo.herramienta !in clavesFigura || lienzo.herramienta == "linea")
+                        lienzo.herramienta = "circulo"
+                    refrescar()
+                }))
+            menuIconosCompacto(bFiguras, opciones)
         }
 
         // CUBO DE PINTURA
@@ -956,44 +890,9 @@ class MainActivity : AppCompatActivity() {
             refrescar()
         }
 
-        // CUENTAGOTAS CON LUPA
-
-        bGota.setOnClickListener {
-
-            lienzo.herramienta = "gota"
-
-            refrescar()
-        }
-
-        // MOVER LIENZO
-
-        bMover.setOnClickListener {
-
-            lienzo.herramienta = "mover"
-
-            refrescar()
-        }
-
-        // CONTORNO Y RELLENO
-
-        bRelleno.setOnClickListener {
-
-            lienzo.relleno = !lienzo.relleno
-
-            if (
-                lienzo.herramienta !in clavesFigura ||
-                lienzo.herramienta == "linea"
-            ) {
-
-                lienzo.herramienta = "circulo"
-            }
-
-            refrescar()
-        }
-
         // HERRAMIENTAS ADICIONALES
 
-        val bMas = boton("Más ⋯", panel) {
+        val bMas = botonIcono("mas", "Más herramientas", panel) {
 
             elegir(
 
@@ -1083,26 +982,37 @@ class MainActivity : AppCompatActivity() {
 
             bPincel,
 
-            bBorrar,
 
             bFiguras,
 
             bCubo,
 
-            bGota,
 
-            bMover,
+            bSeleccionar,
 
-            bRelleno,
 
             bMas
         )
 
-        val bSeleccionar = boton("Seleccionar", panel) {
-            lienzo.seleccionarCapa()
+        bSeleccionar.setOnClickListener {
+            val disponibles: List<Triple<String, String, () -> Unit>> = lienzo.opcionesSeleccion()
+            if (disponibles.isNotEmpty()) {
+                val opciones = ArrayList<Triple<String, String, () -> Unit>>()
+                opciones.add(Triple("mano", "Mover lienzo", {
+                    lienzo.herramienta = "mover"
+                    refrescar()
+                }))
+                for (item in disponibles) {
+                    opciones.add(Triple(item.first, item.second, {
+                        item.third()
+                        refrescar()
+                    }))
+                }
+                menuIconosCompacto(bSeleccionar, opciones)
+            }
         }
 
-        for (b in listOf(bSeleccionar) + botones) {
+        for (b in botones) {
 
             herramientas.addView(
 
@@ -1132,337 +1042,132 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        // CONTROLES INFERIORES
-
-        val controles = LinearLayout(this).apply {
-
-            orientation = LinearLayout.VERTICAL
-
-            setBackgroundColor(panel)
-
-            setPadding(
-                dp(10), dp(4),
-                dp(10), dp(6)
-            )
-        }
-
-        val filaColor = fila()
-
-        // MUESTRA DEL COLOR ACTUAL
-
-        val muestra = View(this).apply {
-
-            background = superficie(
-                lienzo.colorPincel,
-                8
-            )
-
-            contentDescription =
-                "Abrir paleta circular"
-        }
-
-        filaColor.addView(
-
-            muestra,
-
-            LinearLayout.LayoutParams(
-                dp(36), dp(36)
-            ).apply {
-
-                marginEnd = dp(8)
-            }
-        )
-
-        // APLICAR COLOR
-
+        // PALETA FLOTANTE: reutiliza la rueda cromática y los colores rápidos.
+        val preferenciasPaleta = getSharedPreferences("paleta_rapida", MODE_PRIVATE)
+        val recientes = preferenciasPaleta.getString("recientes", "").orEmpty()
+            .split(",").mapNotNull { it.toIntOrNull() }.distinct().take(8).toMutableList()
         fun ponerColor(color: Int) {
-
+            recientes.remove(color)
+            recientes.add(0, color)
+            if (recientes.size > 8) recientes.removeAt(recientes.lastIndex)
+            preferenciasPaleta.edit().putString("recientes", recientes.joinToString(",")).apply()
             lienzo.colorPincel = color
-
-            if (
-                lienzo.herramienta in listOf(
-                    "gota",
-                    "borrador",
-                    "mover"
-                )
-            ) {
-
+            if (lienzo.herramienta in listOf("gota", "borrador", "mover"))
                 lienzo.herramienta = "pincel"
-            }
-
-            muestra.background =
-                superficie(color, 8)
-
+            lienzo.invalidate()
             refrescar()
         }
 
-        // NUEVA PALETA CIRCULAR
-
-        muestra.setOnClickListener {
-
-            abrirPaleta(
-                lienzo.colorPincel
-            ) {
-
-                ponerColor(it)
-            }
+        lienzo.alTomarColor = { color ->
+            ponerColor(color)
+            aviso(String.format("Color copiado: #%06X", color and 0xFFFFFF))
         }
 
-        // COPIAR COLOR CON CUENTAGOTAS
-
-        lienzo.alTomarColor = {
-
-            ponerColor(it)
-
-            aviso(
-
-                String.format(
-                    "Color copiado: #%06X",
-                    it and 0xFFFFFF
-                )
-            )
-        }
-
-        // COLORES RAPIDOS
-
-        val paleta = fila()
-
-        val colores = intArrayOf(
-
-            Color.BLACK,
-
-            Color.WHITE,
-
-            Color.GRAY,
-
-            Color.parseColor("#795548"),
-
-            Color.parseColor("#F1C29B"),
-
-            Color.RED,
-
-            Color.parseColor("#FF9800"),
-
-            Color.YELLOW,
-
-            Color.parseColor("#4CAF50"),
-
-            Color.CYAN,
-
-            Color.BLUE,
-
-            Color.parseColor("#9C27B0"),
-
-            Color.MAGENTA
-        )
-
-        for (color in colores) {
-
-            val v = View(this).apply {
-
-                background = GradientDrawable().apply {
-
-                    shape = GradientDrawable.OVAL
-
-                    setColor(color)
-
-                    setStroke(dp(1), gris)
-                }
-
-                contentDescription =
-
-                    String.format(
-                        "Color #%06X",
-                        color and 0xFFFFFF
-                    )
-
-                setOnClickListener {
-
+        lienzo.alAbrirPaletaFlotante = {
+            val opciones = ArrayList<Triple<String, String, () -> Unit>>()
+            opciones.add(Triple("paleta", "Rueda de colores", {
+                abrirPaleta(lienzo.colorPincel) { ponerColor(it) }
+            }))
+            opciones.add(Triple("gota", "Cuentagotas", {
+                lienzo.herramienta = "gota"
+                refrescar()
+                lienzo.invalidate()
+            }))
+            val colores = intArrayOf(Color.BLACK, Color.WHITE, Color.GRAY,
+                Color.parseColor("#795548"), Color.parseColor("#F1C29B"),
+                Color.RED, Color.parseColor("#FF9800"), Color.YELLOW,
+                Color.parseColor("#4CAF50"), Color.CYAN, Color.BLUE,
+                Color.parseColor("#9C27B0"), Color.MAGENTA)
+            for (color in (recientes + colores.toList()).distinct()) {
+                opciones.add(Triple("color:" + color, String.format("Color #%06X", color and 0xFFFFFF), {
                     ponerColor(color)
+                }))
+            }
+            menuIconosCompacto(lienzo, opciones, true)
+        }
+
+        // Ajustes flotantes: se crean únicamente al abrirlos.
+        lienzo.alAbrirAjustesFlotantes = {
+            val caja = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = superficie(panel, 12)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+            val muestra = object : View(this@MainActivity) {
+                private val pintura = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    strokeCap = Paint.Cap.ROUND
+                    style = Paint.Style.STROKE
+                }
+                private val camino = Path()
+                override fun onDraw(canvas: Canvas) {
+                    super.onDraw(canvas)
+                    if (width <= 0 || height <= 0) return
+                    canvas.drawColor(Color.WHITE)
+                    camino.reset()
+                    camino.moveTo(width*0.12f, height*0.60f)
+                    camino.cubicTo(width*0.30f, height*0.05f, width*0.65f, height*0.95f, width*0.88f, height*0.40f)
+                    pintura.color = lienzo.colorPincel
+                    pintura.alpha = (lienzo.opacidad*255/100).coerceIn(0,255)
+                    pintura.strokeWidth = (lienzo.grosor*resources.displayMetrics.density*0.65f)
+                        .coerceIn(1f, height*0.65f)
+                    canvas.drawPath(camino,pintura)
                 }
             }
-
-            paleta.addView(
-
-                v,
-
-                LinearLayout.LayoutParams(
-                    dp(36), dp(36)
-                ).apply {
-
-                    marginEnd = dp(6)
-                }
-            )
-        }
-
-        filaColor.addView(
-
-            scrollHorizontal(paleta),
-
-            LinearLayout.LayoutParams(
-                0, dp(46), 1f
-            )
-        )
-
-        // BOTON PARA ABRIR LA PALETA CIRCULAR
-
-        filaColor.addView(
-
-            botonIcono(
-                "paleta",
-                "Paleta",
-                principal,
-                true
-            ) {
-
-                abrirPaleta(
-                    lienzo.colorPincel
-                ) {
-
-                    ponerColor(it)
+            val barraGrosor = control("Grosor", 1, 80, lienzo.grosor.roundToInt(), " px") {
+                lienzo.grosor = it.toFloat()
+                muestra.invalidate()
+            }
+            val barraOpacidad = control("Opacidad", 1, 100, lienzo.opacidad, "%") {
+                lienzo.opacidad = it
+                muestra.invalidate()
+            }
+            caja.addView(barraGrosor)
+            caja.addView(barraOpacidad)
+            caja.addView(muestra, LinearLayout.LayoutParams(-1, dp(72)))
+            val cursor = Switch(this).apply {
+                text = "Mostrar cursor"
+                setTextColor(blanco)
+                isChecked = lienzo.mostrarCursorPincel
+                setOnCheckedChangeListener { _, activo ->
+                    lienzo.mostrarCursorPincel = activo
+                    lienzo.invalidate()
                 }
             }
-        )
-
-        controles.addView(filaColor)
-
-        // AJUSTES DE PINCELES
-
-        val ajustes = LinearLayout(this).apply {
-
-            orientation = LinearLayout.VERTICAL
+            caja.addView(cursor)
+            caja.addView(boton("Restablecer", acero) {
+                (barraGrosor.getChildAt(1) as SeekBar).progress = 7
+                (barraOpacidad.getChildAt(1) as SeekBar).progress = 99
+                cursor.isChecked = false
+            })
+            caja.addView(texto("Mantén el icono: ↑↓ grosor · ←→ opacidad", 11, gris))
+            val contenido = ScrollView(this).apply { addView(caja) }
+            val popup = PopupWindow(contenido, minOf(dp(260), lienzo.width.coerceAtLeast(1)),
+                minOf(dp(320), raiz.height.coerceAtLeast(1)), true).apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+                isOutsideTouchable = true
+                elevation = dp(8).toFloat()
+            }
+            popup.showAtLocation(lienzo, Gravity.CENTER, 0, 0)
         }
 
-        val barraGrosor = control(
-
-            "Grosor",
-
-            1, 80,
-
-            lienzo.grosor.roundToInt(),
-
-            " px"
-
-        ) {
-
-            lienzo.grosor = it.toFloat()
+        fun abrirPinceles() {
+            lienzo.herramienta = "pincel"
+            refrescar()
+            Pinceles.abrir(this@MainActivity, lienzo) { refrescar(); lienzo.invalidate() }
         }
-
-        val barraOpacidad = control(
-
-            "Opacidad",
-
-            1, 100,
-
-            lienzo.opacidad,
-
-            "%"
-
-        ) {
-
-            lienzo.opacidad = it
-        }
-
-        ajustes.addView(barraGrosor)
-
-        ajustes.addView(barraOpacidad)
-
-        // BIBLIOTECA VISUAL DE 20 PINCELES
 
         bPincel.setOnClickListener {
-
-            lienzo.herramienta = "pincel"
-
+            lienzo.herramienta = if (lienzo.herramienta == "pincel") "borrador" else "pincel"
             refrescar()
-
-            Pinceles.abrir(
-
-                this@MainActivity,
-
-                lienzo
-
-            ) {
-
-                val controlGrosor =
-
-                    barraGrosor.getChildAt(1)
-                            as SeekBar
-
-                val controlOpacidad =
-
-                    barraOpacidad.getChildAt(1)
-                            as SeekBar
-
-                controlGrosor.progress =
-
-                    (lienzo.grosor.roundToInt() - 1)
-                        .coerceIn(0, 79)
-
-                controlOpacidad.progress =
-
-                    (lienzo.opacidad - 1)
-                        .coerceIn(0, 99)
-
-                refrescar()
-            }
         }
-
-        controles.addView(ajustes)
-
-        // OCULTAR Y MOSTRAR AJUSTES
-
-        val bAjustes = boton(
-            "Ocultar ajustes ▴",
-            acero
-        ) {}
-
-        bAjustes.setOnClickListener {
-
-            val visible =
-
-                ajustes.visibility == View.VISIBLE
-
-            ajustes.visibility =
-
-                if (visible)
-
-                    View.GONE
-
-                else
-
-                    View.VISIBLE
-
-            bAjustes.text =
-
-                if (visible)
-
-                    "Ajustes de pincel ▾"
-
-                else
-
-                    "Ocultar ajustes ▴"
+        bPincel.setOnLongClickListener {
+            menuIconosCompacto(bPincel, listOf(
+                Triple("pincel", "Pincel", { lienzo.herramienta = "pincel"; refrescar() }),
+                Triple("borrador", "Borrador", { lienzo.herramienta = "borrador"; refrescar() }),
+                Triple("ajustes_pincel", "Biblioteca de pinceles", { abrirPinceles() })
+            ))
+            true
         }
-
-        controles.addView(
-
-            bAjustes,
-
-            LinearLayout.LayoutParams(
-                -1, dp(48)
-            )
-        )
-
-        if (
-            resources.configuration.orientation ==
-            android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        ) {
-
-            ajustes.visibility = View.GONE
-
-            bAjustes.text = "Ajustes de pincel ▾"
-        }
-
-        raiz.addView(controles)
 
         refrescar()
     }
@@ -1681,7 +1386,43 @@ class MainActivity : AppCompatActivity() {
         }
 
         when (tipo) {
-
+            "mas" -> {
+                p.style = Paint.Style.FILL
+                for (x in listOf(6f, 14f, 22f)) c.drawCircle(x, 14f, 1.8f, p)
+            }
+            "ajustes_pincel" -> {
+                for (y in listOf(6f, 14f, 22f)) c.drawLine(3f, y, 25f, y, p)
+                c.drawCircle(9f, 6f, 2.5f, p)
+                c.drawCircle(19f, 14f, 2.5f, p)
+                c.drawCircle(12f, 22f, 2.5f, p)
+            }
+            "seleccion" -> {
+                p.pathEffect = DashPathEffect(floatArrayOf(3f, 2f), 0f)
+                c.drawRect(4f, 4f, 24f, 24f, p)
+                p.pathEffect = null
+            }
+            "lazo" -> {
+                c.drawOval(4f, 3f, 24f, 20f, p)
+                linea(12f, 20f, 8f, 25f, 15f, 25f)
+            }
+            "capa" -> {
+                linea(3f, 10f, 14f, 4f, 25f, 10f, 14f, 16f, 3f, 10f)
+                linea(3f, 16f, 14f, 22f, 25f, 16f)
+            }
+            "aplicar" -> linea(5f, 14f, 11f, 21f, 24f, 6f)
+            "cancelar" -> { linea(6f, 6f, 22f, 22f); linea(22f, 6f, 6f, 22f) }
+            "copiar" -> { c.drawRect(4f, 4f, 19f, 19f, p); linea(22f, 9f, 24f, 9f, 24f, 24f, 9f, 24f, 9f, 22f) }
+            "cortar" -> {
+                c.drawCircle(6f, 7f, 3f, p); c.drawCircle(6f, 21f, 3f, p)
+                linea(9f, 8f, 24f, 23f); linea(9f, 20f, 24f, 5f)
+            }
+            "pegar" -> { c.drawRoundRect(5f, 5f, 23f, 26f, 2f, 2f, p); c.drawRect(10f, 2f, 18f, 8f, p); linea(9f, 14f, 19f, 14f); linea(9f, 19f, 19f, 19f) }
+            "imagen", "referencia" -> {
+                c.drawRect(3f, 4f, 25f, 24f, p)
+                c.drawCircle(9f, 10f, 2f, p)
+                linea(4f, 21f, 11f, 15f, 15f, 19f, 21f, 12f, 24f, 16f)
+                if (tipo == "referencia") linea(18f, 4f, 25f, 11f)
+            }
             "deshacer", "rehacer" -> {
 
                 if (tipo == "rehacer") {
@@ -2100,6 +1841,50 @@ class MainActivity : AppCompatActivity() {
                 dp(28), dp(28)
             )
         }
+    }
+
+    private fun menuIconosCompacto(ancla: View, opciones: List<Triple<String, String, () -> Unit>>, flotante: Boolean = false) {
+        if (opciones.isEmpty()) return
+        val caja = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = superficie(panel, 12)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val contenido = if (flotante) ScrollView(this).apply { addView(caja) } else caja
+        val columnas = (resources.displayMetrics.widthPixels / dp(54)).coerceIn(1, 5)
+        val filas = if (flotante) opciones.count { !it.first.startsWith("color:") }.let { (it+columnas-1)/columnas } +
+                opciones.count { it.first.startsWith("color:") }.let { (it+columnas-1)/columnas } else 0
+        val alto = if (flotante) minOf(dp(8+52*filas), ancla.rootView.height.coerceAtLeast(1)) else -2
+        val popup = PopupWindow(contenido, -2, alto, true).apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(8).toFloat()
+        }
+        val grupos = if (flotante) opciones.filterNot { it.first.startsWith("color:") }.chunked(columnas) +
+                opciones.filter { it.first.startsWith("color:") }.chunked(columnas)
+        else opciones.chunked(columnas)
+        for (grupo in grupos) {
+            val fila = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((icono, nombre, accion) in grupo) {
+                val b = if (icono.startsWith("color:")) {
+                    boton("", acero) { popup.dismiss(); accion() }.apply {
+                        contentDescription = nombre
+                        tooltipText = nombre
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(icono.substringAfter(":").toInt())
+                            setStroke(dp(2), gris)
+                        }
+                    }
+                } else botonIcono(icono, nombre, acero) { popup.dismiss(); accion() }
+                fila.addView(b, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                })
+            }
+            caja.addView(fila)
+        }
+        if (flotante) popup.showAtLocation(ancla, Gravity.CENTER, 0, 0)
+        else popup.showAsDropDown(ancla)
     }
 
     // BOTONES CON ICONOS
@@ -2595,3 +2380,6 @@ class MainActivity : AppCompatActivity() {
                 ).roundToInt()
     }
 }
+
+
+

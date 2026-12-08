@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 package com.example.bractanimovia2d
 
 import android.content.Context
@@ -15,104 +8,8 @@ import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.BitSet
 import java.util.ArrayDeque
 import kotlin.math.*
-
-// Caché descartable, no forma parte del archivo de proyecto. Nunca sustituye los trazos.
-// Guarda los bytes nativos del bitmap (incluido alfa premultiplicado), sin escalar ni JPEG.
-private class CacheRasterBract(private val directorio: java.io.File,
-                               private val ancho: Int, private val alto: Int, private val fondo: Int) {
-    private val maximo = 96L * MemoriaBract.MIB
-    private val maxCapa = 32L * MemoriaBract.MIB
-    private val marca = 0x42524331
-
-    fun clave(datos: String): String? = try {
-        val sha = java.security.MessageDigest.getInstance("SHA-256")
-        sha.update("bract-raster-1:$ancho:$alto:$fondo:".toByteArray(Charsets.UTF_8))
-        sha.update(datos.toByteArray(Charsets.UTF_8))
-        val hex = "0123456789abcdef"
-        buildString(64) {
-            for (byte in sha.digest()) {
-                val n = byte.toInt() and 255
-                append(hex[n ushr 4]); append(hex[n and 15])
-            }
-        }
-    } catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
-
-    private fun archivo(clave: String, posicion: Int) = java.io.File(directorio, "$clave-$posicion.ras")
-
-    private fun apto(b: Bitmap): Boolean = !b.isRecycled && b.isMutable &&
-            b.config == Bitmap.Config.ARGB_8888 && b.byteCount.toLong() in 1L..maxCapa &&
-            MemoriaBract.disponible() > b.byteCount.toLong() + MemoriaBract.margen
-
-    fun recuperar(clave: String?, posicion: Int, b: Bitmap): Boolean {
-        if (clave == null || !apto(b)) return false
-        val archivo = archivo(clave, posicion)
-        if (!archivo.isFile) return false
-        val inflater = java.util.zip.Inflater()
-        return try {
-            java.io.DataInputStream(java.util.zip.InflaterInputStream(
-                java.io.BufferedInputStream(archivo.inputStream(), 65536), inflater, 65536)).use { entrada ->
-                if (entrada.readInt() != marca || entrada.readInt() != b.width ||
-                    entrada.readInt() != b.height || entrada.readInt() != b.rowBytes ||
-                    entrada.readInt() != b.byteCount) return false
-                val datos = ByteArray(b.byteCount)
-                entrada.readFully(datos)
-                if (entrada.read() != -1) return false
-                b.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(datos))
-            }
-            true
-        } catch (_: OutOfMemoryError) { false }
-        catch (_: Exception) { archivo.delete(); false }
-        finally { inflater.end() }
-    }
-
-    // Solo llamar en un hilo auxiliar sobre un documento privado o retirado definitivamente.
-    fun guardar(clave: String?, posicion: Int, b: Bitmap) {
-        if (clave == null || !apto(b)) return
-        var temporal: java.io.File? = null
-        val destino = archivo(clave, posicion)
-        try {
-            if (destino.isFile) return
-            if (!directorio.isDirectory && !directorio.mkdirs() && !directorio.isDirectory) return
-            // No ocupar el almacenamiento cuando el dispositivo tiene poco espacio.
-            if (directorio.usableSpace < 128L * MemoriaBract.MIB) return
-            val datos = ByteArray(b.byteCount)
-            b.copyPixelsToBuffer(java.nio.ByteBuffer.wrap(datos))
-            val tmp = java.io.File.createTempFile("raster-", ".tmp", directorio)
-            temporal = tmp
-            val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
-            try {
-                java.io.DataOutputStream(java.util.zip.DeflaterOutputStream(
-                    java.io.BufferedOutputStream(tmp.outputStream(), 65536), deflater, 65536)).use { salida ->
-                    salida.writeInt(marca); salida.writeInt(b.width); salida.writeInt(b.height)
-                    salida.writeInt(b.rowBytes); salida.writeInt(b.byteCount); salida.write(datos)
-                }
-            } finally { deflater.end() }
-            if (!destino.isFile && tmp.length() in 1L..maxCapa) tmp.renameTo(destino)
-            podar()
-        } catch (_: OutOfMemoryError) { }
-        catch (_: Exception) { }
-        finally { temporal?.delete() }
-    }
-
-    private fun podar() {
-        val archivos = directorio.listFiles()?.filter { it.isFile && it.name.endsWith(".ras") }
-            ?.sortedBy { it.lastModified() } ?: return
-        var bytes = archivos.sumOf { it.length() }
-        var cantidad = archivos.size
-        for (f in archivos) {
-            if (bytes <= maximo && cantidad <= 240) break
-            val largo = f.length()
-            if (f.delete()) { bytes -= largo; cantidad-- }
-        }
-        // Restos de escrituras interrumpidas por el sistema, nunca archivos del usuario.
-        val ahora = System.currentTimeMillis()
-        directorio.listFiles()?.filter { it.name.endsWith(".tmp") && ahora - it.lastModified() > 3600000L }
-            ?.forEach { it.delete() }
-    }
-}
 
 internal class Lienzo(
     context: Context,
@@ -120,6 +17,27 @@ internal class Lienzo(
     private val alto: Int,
     private val colorFondo: Int
 ) : View(context), EditorFotogramas {
+
+    private val simetria = MotorSimetria(ancho, alto)
+    private val paletaFlotante = ControlPaletaFlotante()
+    var alAbrirPaletaFlotante: (() -> Unit)? = null
+    var alAbrirAjustesFlotantes: (() -> Unit)? = null
+    var mostrarCursorPincel = false
+    private val pinturaCursorPincel = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var cursorPincelX = 0f
+    private var cursorPincelY = 0f
+
+    private fun dibujarCursorPincel(canvas: Canvas) {
+        val t = actual ?: return
+        if (!mostrarCursorPincel || (t.tipo != "pincel" && !t.borrar)) return
+        val radio = matriz.mapRadius(grosor/2f).coerceAtLeast(dp(3).toFloat())
+        pinturaCursorPincel.color = Color.WHITE
+        pinturaCursorPincel.strokeWidth = dp(2).toFloat()
+        canvas.drawCircle(cursorPincelX, cursorPincelY, radio, pinturaCursorPincel)
+        pinturaCursorPincel.color = Color.DKGRAY
+        pinturaCursorPincel.strokeWidth = dp(1).toFloat()
+        canvas.drawCircle(cursorPincelX, cursorPincelY, radio, pinturaCursorPincel)
+    }
 
     var colorPincel = Color.BLACK
     override var grosor: Float = 8f
@@ -136,11 +54,6 @@ internal class Lienzo(
 
     var alTomarColor: ((Int) -> Unit)? = null
 
-    private class MotorRaster {
-        val pinceles = MotorPinceles()
-        val pintura = Paint()
-        val figura = Path()
-    }
     private val rasterUI = MotorRaster()
     // Un solo trabajo auxiliar por editor; conserva las puntas de pincel ya generadas.
     // Este motor jamás se comparte con el hilo que recibe los trazos del usuario.
@@ -275,6 +188,7 @@ internal class Lienzo(
     // LINEA DE TIEMPO 0.9.2
     private val fotogramaVacio = capas.serializar().toString()
     private val lineaTiempo: LineaTiempo by lazy { LineaTiempo(this, this) }
+    private val panelHuesos by lazy { PanelHuesos(this,lineaTiempo) }
     private var vistaFotograma: Bitmap? = null
     private var ultimoContactoVista = 0L
 
@@ -332,10 +246,7 @@ internal class Lienzo(
     private var lupaDocX = 0f
     private var lupaDocY = 0f
 
-    private val pinturaLupa =
-        Paint(Paint.ANTI_ALIAS_FLAG)
-
-    private val caminoLupa = Path()
+    private val lupaCuentagotas = LupaCuentagotas()
 
     private fun dp(valor: Int): Int =
         (valor * resources.displayMetrics.density)
@@ -534,37 +445,43 @@ internal class Lienzo(
         }
     }
 
-    fun seleccionarCapa() {
-        if (lineaTiempo.enReproduccion) return
-        val opciones = ArrayList<String>()
-        val acciones = ArrayList<() -> Unit>()
-        fun opcion(nombre: String, accion: () -> Unit) {
-            opciones.add(nombre)
-            acciones.add(accion)
+    fun seleccionActiva(): Boolean = seleccionRegion != null || modoRegion != null
+
+    fun opcionesSeleccion(): List<Triple<String, String, () -> Unit>> {
+        if (lineaTiempo.enReproduccion) return emptyList()
+        val opciones = ArrayList<Triple<String, String, () -> Unit>>()
+        fun opcion(icono: String, nombre: String, accion: () -> Unit) {
+            opciones.add(Triple(icono, nombre, accion))
         }
         if (seleccionRegion != null) {
-            opcion("Aplicar y salir") { quitarSeleccion() }
-            opcion("Copiar") { copiarSeleccion(false) }
+            opcion("aplicar", "Aplicar y salir") { quitarSeleccion() }
+            opcion("copiar", "Copiar") { copiarSeleccion(false) }
             if (seleccionRegion?.png == null) {
-                opcion("Cortar") { copiarSeleccion(true) }
+                opcion("cortar", "Cortar") { copiarSeleccion(true) }
             }
-            opcion("Cancelar transformación") { descartarSeleccion() }
+            opcion("cancelar", "Cancelar transformación") { descartarSeleccion() }
         } else {
-            opcion("Capa completa") { iniciarSeleccionCompleta() }
-            opcion("Rectángulo") { prepararRegion("rectangulo") }
-            opcion("Lazo libre") { prepararRegion("lazo") }
+            opcion("capa", "Capa completa") { iniciarSeleccionCompleta() }
+            opcion("seleccion", "Rectángulo") { prepararRegion("rectangulo") }
+            opcion("lazo", "Lazo libre") { prepararRegion("lazo") }
             if (portapapeles != null) {
-                opcion("Pegar") { pegarSeleccion() }
+                opcion("pegar", "Pegar") { pegarSeleccion() }
             }
             if (modoRegion != null) {
-                opcion("Salir de selección") { descartarSeleccion() }
+                opcion("cancelar", "Salir de selección") { descartarSeleccion() }
             }
         }
-        opcion("Importar imagen") { importarImagen(false) }
-        opcion("Importar referencia") { importarImagen(true) }
+        opcion("imagen", "Importar imagen") { importarImagen(false) }
+        opcion("referencia", "Importar referencia") { importarImagen(true) }
+        return opciones
+    }
+
+    fun seleccionarCapa() {
+        val opciones = opcionesSeleccion()
+        if (opciones.isEmpty()) return
         androidx.appcompat.app.AlertDialog.Builder(context)
             .setTitle("Seleccionar e importar")
-            .setItems(opciones.toTypedArray()) { _, i -> acciones[i]() }
+            .setItems(opciones.map { it.second }.toTypedArray()) { _, i -> opciones[i].third() }
             .setNegativeButton("Cerrar", null)
             .show()
     }
@@ -1827,6 +1744,12 @@ internal class Lienzo(
                 dibujarTramosObjeto(canvas, lineaTiempo.fotogramaObjetoVisible(true), lineaTiempo.tiempoObjetoVisible(true))
             }
             canvas.restoreToCount(estado)
+            if (!lineaTiempo.enReproduccion) {
+                dibujarCursorPincel(canvas)
+                simetria.dibujarMenu(canvas, resources.displayMetrics.density, width)
+                panelHuesos.dibujar(canvas,matriz)
+                paletaFlotante.dibujar(canvas, width, height, resources.displayMetrics.density, colorPincel, grosor, opacidad)
+            }
             return
         }
 
@@ -1870,236 +1793,17 @@ internal class Lienzo(
 
             dibujarLupa(canvas)
         }
+        if (!lineaTiempo.enReproduccion) {
+            dibujarCursorPincel(canvas)
+            simetria.dibujarMenu(canvas, resources.displayMetrics.density, width)
+            panelHuesos.dibujar(canvas,matriz)
+            paletaFlotante.dibujar(canvas, width, height, resources.displayMetrics.density, colorPincel, grosor, opacidad)
+        }
     }
 
-    // MOTOR DE PINCELES Y FIGURAS
-
-    private fun pintar(
-        canvas: Canvas,
-        t: Trazo,
-        raster: MotorRaster = rasterUI
-    ) {
-        val pinceles = raster.pinceles
-        val pintura = raster.pintura
-        val figura = raster.figura
-
-        if (t.puntos.isEmpty()) return
-
-        if (t.tipo == "relleno_cubo") return
-
-        if (
-            !t.borrar &&
-            t.tipo == "pincel" &&
-            pinceles.pintar(canvas, t)
-        ) return
-
-        pintura.reset()
-
-        pintura.isAntiAlias = true
-        pintura.color = t.color
-
-        pintura.strokeWidth =
-            t.grosor.coerceAtLeast(0.5f)
-
-        pintura.strokeCap =
-            Paint.Cap.ROUND
-
-        pintura.strokeJoin =
-            Paint.Join.ROUND
-
-        pintura.style =
-            Paint.Style.STROKE
-
-        pintura.alpha = (
-                t.opacidad.coerceIn(0, 100) *
-                        255f / 100f
-                ).roundToInt()
-
-        if (t.borrar) {
-
-            pintura.alpha = 255
-
-            pintura.xfermode =
-                PorterDuffXfermode(
-                    PorterDuff.Mode.CLEAR
-                )
-        }
-
-        if (
-            t.borrar ||
-            t.tipo == "pincel"
-        ) {
-
-            if (t.puntos.size == 1) {
-
-                pintura.style =
-                    Paint.Style.FILL
-
-                val p = t.puntos.first()
-
-                canvas.drawCircle(
-                    p.x,
-                    p.y,
-                    t.grosor / 2f,
-                    pintura
-                )
-
-            } else {
-
-                canvas.drawPath(
-                    t.camino,
-                    pintura
-                )
-            }
-
-            return
-        }
-
-        if (t.puntos.size < 2) return
-
-        val a = t.puntos[0]
-        val b = t.puntos[1]
-
-        var x = b.x
-        var y = b.y
-
-        if (
-            t.tipo == "circulo" ||
-            t.tipo == "cuadrado"
-        ) {
-
-            val lado = max(
-                abs(b.x - a.x),
-                abs(b.y - a.y)
-            )
-
-            x = a.x +
-                    if (b.x >= a.x)
-                        lado
-                    else
-                        -lado
-
-            y = a.y +
-                    if (b.y >= a.y)
-                        lado
-                    else
-                        -lado
-        }
-
-        val l = min(a.x, x)
-        val r = max(a.x, x)
-
-        val top = min(a.y, y)
-        val bot = max(a.y, y)
-
-        pintura.style = if (
-            t.relleno &&
-            t.tipo != "linea"
-        ) {
-
-            Paint.Style.FILL
-
-        } else {
-
-            Paint.Style.STROKE
-        }
-
-        when (t.tipo) {
-
-            "linea" -> {
-
-                canvas.drawLine(
-                    a.x, a.y,
-                    b.x, b.y,
-                    pintura
-                )
-            }
-
-            "circulo", "elipse" -> {
-
-                canvas.drawOval(
-                    l, top, r, bot,
-                    pintura
-                )
-            }
-
-            "cuadrado", "rectangulo" -> {
-
-                canvas.drawRect(
-                    l, top, r, bot,
-                    pintura
-                )
-            }
-
-            "triangulo" -> {
-
-                figura.reset()
-
-                figura.moveTo(
-                    (l + r) / 2f,
-                    top
-                )
-
-                figura.lineTo(r, bot)
-
-                figura.lineTo(l, bot)
-
-                figura.close()
-
-                canvas.drawPath(
-                    figura,
-                    pintura
-                )
-            }
-
-            "pentagono", "estrella" -> {
-
-                figura.reset()
-
-                val n = if (
-                    t.tipo == "estrella"
-                ) 10 else 5
-
-                for (i in 0 until n) {
-
-                    val ang =
-                        -PI / 2 + 2 * PI * i / n
-
-                    val f = if (
-                        t.tipo == "estrella" &&
-                        i % 2 == 1
-                    ) 0.43 else 1.0
-
-                    val px = (
-                            (l + r) / 2f +
-                                    (r - l) / 2f *
-                                    cos(ang) * f
-                            ).toFloat()
-
-                    val py = (
-                            (top + bot) / 2f +
-                                    (bot - top) / 2f *
-                                    sin(ang) * f
-                            ).toFloat()
-
-                    if (i == 0) {
-
-                        figura.moveTo(px, py)
-
-                    } else {
-
-                        figura.lineTo(px, py)
-                    }
-                }
-
-                figura.close()
-
-                canvas.drawPath(
-                    figura,
-                    pintura
-                )
-            }
-        }
+    // El mismo motor se usa en edición, vistas auxiliares y exportación.
+    private fun pintar(canvas: Canvas, t: Trazo, raster: MotorRaster = rasterUI) {
+        raster.pintar(canvas, t)
     }
 
     // CUBO DE PINTURA POR CAPA
@@ -2107,10 +1811,10 @@ internal class Lienzo(
     private fun aplicarCubo(
         capa: CapaDibujo,
         t: Trazo
-    ): Boolean {
+    ): Int {
 
         val p = t.puntos.firstOrNull()
-            ?: return false
+            ?: return 0
 
         val alpha = (
                 t.opacidad.coerceIn(0, 100) *
@@ -2209,7 +1913,7 @@ internal class Lienzo(
             }
             return true
         }
-        if (t.tipo == "relleno_cubo") return aplicarCubo(capa, t)
+        if (t.tipo == "relleno_cubo") return aplicarCubo(capa, t) > 0
         pintar(capa.canvas, t, raster)
         return true
     }
@@ -2237,8 +1941,10 @@ internal class Lienzo(
         t.agregar(x, y)
 
         guardarEstadoAnterior(capa)
-        if (aplicarCubo(capa, t)) {
+        val pixelesRellenados = aplicarCubo(capa, t)
+        if (pixelesRellenados > 0) {
 
+            sonidosPinceles?.reproducirRelleno(pixelesRellenados, ancho.toLong() * alto)
             capa.trazos.add(t)
 
             capa.repetidos.clear()
@@ -2292,8 +1998,36 @@ internal class Lienzo(
         inversaMovimientoEdicion.mapPoints(punto)
         return dentro()
     }
-    private fun agregarPunto(t: Trazo, x: Float, y: Float) {
-        mapearDibujo(x, y)
+    // Estabilizador de dedo en pantalla: independiente del zoom.
+    private var filtroDedoActivo = false
+    private var filtroDedoX = 0f
+    private var filtroDedoY = 0f
+
+    private fun agregarPunto(t: Trazo, x: Float, y: Float, finalizar: Boolean = false) {
+        var sx = x
+        var sy = y
+        if (filtroDedoActivo && (t.tipo == "pincel" || t.borrar)) {
+            val dx = x - filtroDedoX
+            val dy = y - filtroDedoY
+            val distancia = hypot(dx, dy)
+            val unidad = dp(1).toFloat().coerceAtLeast(1f)
+            // Ignorar vibraciones pequeñas; mantener el último punto estable.
+            if (distancia < 1.5f * unidad) return
+            val respuesta = if (finalizar) {
+                // Evita el salto al levantar el dedo, conservando el final del gesto.
+                if (distancia < 4f * unidad) 0.65f else 1f
+            } else {
+                // Filtrado fuerte en movimientos lentos y respuesta rápida en largos.
+                (0.16f + distancia / (48f * unidad)).coerceIn(0.18f, 0.88f)
+            }
+            filtroDedoX += dx * respuesta
+            filtroDedoY += dy * respuesta
+            sx = filtroDedoX
+            sy = filtroDedoY
+        }
+        cursorPincelX = sx
+        cursorPincelY = sy
+        mapearDibujo(sx, sy)
         val px = punto[0]
         val py = punto[1]
         if (t.tipo == "pincel" || t.borrar) {
@@ -2433,195 +2167,10 @@ internal class Lienzo(
         invalidate()
     }
 
-    private fun dibujarLupa(
-        canvas: Canvas
-    ) {
-
-        val radio = min(
-            dp(58).toFloat(),
-            min(width, height) / 2f - dp(5)
-        )
-
-        if (radio <= 0f) return
-
-        val cx = lupaX.coerceIn(
-            radio,
-            width - radio
-        )
-
-        var cy =
-            lupaY - radio - dp(34)
-
-        if (cy - radio < 0f) {
-
-            cy = lupaY + radio + dp(34)
-        }
-
-        cy = cy.coerceIn(
-            radio,
-            height - radio
-        )
-
-        val ampliacion = max(
-            2f,
-            matriz.mapRadius(1f) * 3f
-        )
-
-        pinturaLupa.reset()
-
-        pinturaLupa.isAntiAlias = true
-
-        pinturaLupa.color =
-            Color.argb(100, 0, 0, 0)
-
-        canvas.drawCircle(
-            cx + dp(2),
-            cy + dp(3),
-            radio + dp(3),
-            pinturaLupa
-        )
-
-        caminoLupa.reset()
-
-        caminoLupa.addCircle(
-            cx,
-            cy,
-            radio,
-            Path.Direction.CW
-        )
-
-        val estado = canvas.save()
-
-        canvas.clipPath(caminoLupa)
-
-        canvas.drawColor(
-            Color.parseColor("#C7C7C7")
-        )
-
-        canvas.translate(cx, cy)
-
-        canvas.scale(
-            ampliacion,
-            ampliacion
-        )
-
-        canvas.rotate(giro)
-
-        canvas.translate(
-            -lupaDocX,
-            -lupaDocY
-        )
-
-        canvas.clipRect(area)
-
-        canvas.drawRect(
-            area,
-            pinturaFondo
-        )
-
-        dibujarCapas(
-            canvas,
-            incluirActual = false
-        )
-
-        canvas.restoreToCount(estado)
-
-        pinturaLupa.style =
-            Paint.Style.STROKE
-
-        pinturaLupa.strokeWidth =
-            dp(3).toFloat()
-
-        pinturaLupa.color =
-            Color.WHITE
-
-        canvas.drawCircle(
-            cx,
-            cy,
-            radio,
-            pinturaLupa
-        )
-
-        pinturaLupa.strokeWidth =
-            dp(1).toFloat()
-
-        pinturaLupa.color =
-            Color.BLACK
-
-        canvas.drawCircle(
-            cx,
-            cy,
-            radio + dp(2),
-            pinturaLupa
-        )
-
-        // CRUZ DE PRECISION
-
-        for (
-        c in intArrayOf(
-            Color.WHITE,
-            Color.BLACK
-        )
-        ) {
-
-            pinturaLupa.color = c
-
-            pinturaLupa.strokeWidth =
-                if (c == Color.WHITE)
-                    dp(3).toFloat()
-                else
-                    dp(1).toFloat()
-
-            canvas.drawLine(
-                cx - dp(8),
-                cy,
-                cx + dp(8),
-                cy,
-                pinturaLupa
-            )
-
-            canvas.drawLine(
-                cx,
-                cy - dp(8),
-                cx,
-                cy + dp(8),
-                pinturaLupa
-            )
-        }
-
-        val seleccionado = colorEn(
-            lupaDocX.toInt(),
-            lupaDocY.toInt()
-        )
-
-        val muestraX =
-            cx + radio * 0.70f
-
-        val muestraY =
-            cy + radio * 0.70f
-
-        pinturaLupa.style =
-            Paint.Style.FILL
-
-        pinturaLupa.color =
-            Color.WHITE
-
-        canvas.drawCircle(
-            muestraX,
-            muestraY,
-            dp(13).toFloat(),
-            pinturaLupa
-        )
-
-        pinturaLupa.color =
-            seleccionado
-
-        canvas.drawCircle(
-            muestraX,
-            muestraY,
-            dp(10).toFloat(),
-            pinturaLupa
-        )
+    private fun dibujarLupa(canvas: Canvas) {
+        lupaCuentagotas.dibujar(canvas, width, height, lupaX, lupaY,
+            lupaDocX, lupaDocY, matriz, giro, area, pinturaFondo, ::dp,
+            { c -> dibujarCapas(c, incluirActual = false) }, ::colorEn)
     }
 
     // GESTOS MULTITACTILES DEL LIENZO
@@ -3129,11 +2678,22 @@ internal class Lienzo(
         }
     }
 
+    private var sonidosPinceles: SonidosPinceles? = null
+
     override fun onTouchEvent(
         e: MotionEvent
     ): Boolean {
 
+        if (simetria.tocar(e, resources.displayMetrics.density, width, !lineaTiempo.enReproduccion) { invalidate() }) return true
+        if (panelHuesos.tocar(e,matriz)) return true
+        if (paletaFlotante.tocar(e, width, height, resources.displayMetrics.density,
+                !lineaTiempo.enReproduccion, { invalidate() }, { alAbrirPaletaFlotante?.invoke() }, { alAbrirAjustesFlotantes?.invoke() },
+                grosor, opacidad, { grosor = it }, { opacidad = it })) return true
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL ||
+            e.actionMasked == MotionEvent.ACTION_POINTER_DOWN || e.actionMasked == MotionEvent.ACTION_DOWN)
+            sonidosPinceles?.detener()
         val puedeEditar = lineaTiempo.contactoLienzo(e.actionMasked)
+        if (!puedeEditar) sonidosPinceles?.detener()
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             contactoDuranteNavegacion = !puedeEditar
         }
@@ -3279,6 +2839,11 @@ internal class Lienzo(
 
             MotionEvent.ACTION_DOWN -> {
 
+                filtroDedoActivo = e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                cursorPincelX = e.x
+                cursorPincelY = e.y
+                filtroDedoX = e.x
+                filtroDedoY = e.y
                 gestos = false
                 dosDedos = false
 
@@ -3335,7 +2900,7 @@ internal class Lienzo(
                                 else
                                     herramienta,
 
-                                tipoPincel,
+                                if (herramienta == "pincel" || borrar) simetria.marcar(tipoPincel) else tipoPincel,
 
                                 relleno
 
@@ -3346,6 +2911,8 @@ internal class Lienzo(
                                     punto[1]
                                 )
                             }
+                            if (herramienta == "pincel" || borrar)
+                                sonidosPinceles?.iniciar(tipoPincel, borrar, e.x, e.y, e.eventTime)
                         }
                     }
                 }
@@ -3451,6 +3018,8 @@ internal class Lienzo(
                                     e.y
                                 )
 
+                                if (t.tipo == "pincel" || t.borrar)
+                                    sonidosPinceles?.mover(e.x, e.y, e.eventTime)
                                 invalidate()
                             }
                         }
@@ -3522,7 +3091,8 @@ internal class Lienzo(
                                     agregarPunto(
                                         t,
                                         e.x,
-                                        e.y
+                                        e.y,
+                                        finalizar = true
                                     )
 
                                     val capa =
@@ -3684,6 +3254,7 @@ internal class Lienzo(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        sonidosPinceles = runCatching { SonidosPinceles(context) }.getOrNull()
         // MainActivity termina de construir su interfaz antes del montaje.
         post {
             if (isAttachedToWindow && !lineaTiempo.montar()) {
@@ -3696,6 +3267,7 @@ internal class Lienzo(
         super.onWindowVisibilityChanged(visibility)
         if (!isAttachedToWindow) return
         if (visibility != View.VISIBLE) {
+            sonidosPinceles?.detener()
             lineaTiempo.cancelarSaltoPendiente()
             if (lineaTiempo.enReproduccion) lineaTiempo.detener()
             lineaTiempo.liberarVistasReproduccion()
@@ -3707,6 +3279,8 @@ internal class Lienzo(
     }
 
     override fun onDetachedFromWindow() {
+        sonidosPinceles?.cerrar()
+        sonidosPinceles = null
         lineaTiempo.desconectar()
         selectorImagen?.unregister()
         selectorImagen = null
@@ -4292,191 +3866,6 @@ internal class Lienzo(
 }
 
 // MOTOR DE RELLENO POR CAPA
-
-private object RellenoCubo {
-
-    fun aplicar(
-        bitmap: Bitmap,
-        x: Int,
-        y: Int,
-        nuevoColor: Int
-    ): Boolean {
-
-        val w = bitmap.width
-        val h = bitmap.height
-
-        if (
-            x !in 0 until w ||
-            y !in 0 until h
-        ) return false
-
-        val pixeles = IntArray(w * h)
-
-        bitmap.getPixels(
-            pixeles,
-            0, w,
-            0, 0,
-            w, h
-        )
-
-        val inicio = y * w + x
-
-        val objetivo =
-            pixeles[inicio]
-
-        if (objetivo == nuevoColor) {
-
-            return false
-        }
-
-        val visitados =
-            BitSet(pixeles.size)
-
-        val pendientes =
-            ArrayDeque<Int>()
-
-        val tolerancia = 12
-
-        val oa = Color.alpha(objetivo)
-
-        val rojo =
-            Color.red(objetivo) * oa / 255
-
-        val verde =
-            Color.green(objetivo) * oa / 255
-
-        val azul =
-            Color.blue(objetivo) * oa / 255
-
-        fun coincide(i: Int): Boolean {
-
-            if (visitados.get(i)) {
-
-                return false
-            }
-
-            val c = pixeles[i]
-
-            if (c == objetivo) {
-
-                return true
-            }
-
-            val a = Color.alpha(c)
-
-            return abs(a - oa) <= tolerancia &&
-
-                    abs(
-                        Color.red(c) * a / 255 -
-                                rojo
-                    ) <= tolerancia &&
-
-                    abs(
-                        Color.green(c) * a / 255 -
-                                verde
-                    ) <= tolerancia &&
-
-                    abs(
-                        Color.blue(c) * a / 255 -
-                                azul
-                    ) <= tolerancia
-        }
-
-        pendientes.addLast(inicio)
-
-        while (!pendientes.isEmpty()) {
-
-            val i = pendientes.removeLast()
-
-            if (!coincide(i)) continue
-
-            val fila = i / w
-
-            val base = fila * w
-
-            var izquierda = i % w
-
-            var derecha = izquierda
-
-            while (
-                izquierda > 0 &&
-                coincide(
-                    base + izquierda - 1
-                )
-            ) {
-
-                izquierda--
-            }
-
-            while (
-                derecha < w - 1 &&
-                coincide(
-                    base + derecha + 1
-                )
-            ) {
-
-                derecha++
-            }
-
-            for (col in izquierda..derecha) {
-
-                val pos = base + col
-
-                visitados.set(pos)
-
-                pixeles[pos] = nuevoColor
-            }
-
-            for (dy in -1..1 step 2) {
-
-                val otraFila = fila + dy
-
-                if (
-                    otraFila !in 0 until h
-                ) continue
-
-                val otraBase =
-                    otraFila * w
-
-                var col = izquierda
-
-                while (col <= derecha) {
-
-                    if (
-                        coincide(otraBase + col)
-                    ) {
-
-                        pendientes.addLast(
-                            otraBase + col
-                        )
-
-                        while (
-                            col <= derecha &&
-                            coincide(otraBase + col)
-                        ) {
-
-                            col++
-                        }
-
-                    } else {
-
-                        col++
-                    }
-                }
-            }
-        }
-
-        bitmap.setPixels(
-            pixeles,
-            0, w,
-            0, 0,
-            w, h
-        )
-
-        return true
-    }
-}
-
 
 
 

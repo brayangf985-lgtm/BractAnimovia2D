@@ -1,6 +1,7 @@
 
 
 
+
 package com.example.bractanimovia2d
 
 import android.graphics.Bitmap
@@ -45,7 +46,7 @@ internal class MotorAudio(
     /** Un documento editable por vez; las demás poses se guardan como datos JSON. */
     private data class ClipAudioBract(val archivo: String, val nombre: String, val duracion: Int,
                                       val inicio: Int = 0, val entrada: Int = 0, val salida: Int = duracion, val volumen: Int = 100,
-                                      val id: String = archivo, val silenciado: Boolean = false) {
+                                      val id: String = archivo, val silenciado: Boolean = false, val pista: Int = -1) {
         fun posicion(t: Long): Int? {
             val p = t - inicio.toLong() + entrada.toLong()
             return if (t >= inicio && p < salida && p >= entrada) p.toInt() else null
@@ -53,7 +54,7 @@ internal class MotorAudio(
         fun json() = JSONObject().apply {
             put("archivo",archivo); put("nombre",nombre); put("duracion",duracion)
             put("inicio",inicio); put("entrada",entrada); put("salida",salida); put("volumen",volumen)
-            put("id",id); put("silenciado",silenciado)
+            put("id",id); put("silenciado",silenciado); put("pista",pista)
         }
         companion object {
             fun leer(o: JSONObject): ClipAudioBract? {
@@ -66,7 +67,7 @@ internal class MotorAudio(
                     o.optInt("inicio",0).coerceIn(0,600000),e,
                     o.optInt("salida",d).coerceIn(e+1,d),o.optInt("volumen",100).coerceIn(0,100),
                     o.optString("id",a).takeIf { it.matches(Regex("[a-f0-9-]{36}\\.audio")) } ?: a,
-                    o.optBoolean("silenciado",false))
+                    o.optBoolean("silenciado",false),o.optInt("pista",-1).coerceAtLeast(-1))
             }
         }
     }
@@ -202,16 +203,11 @@ internal class MotorAudio(
     private var botonGrabarVoz: Button? = null
     private var panelAudio: LinearLayout? = null
     private var listaAudioUI: LinearLayout? = null
-    private var barraAccionesAudio: LinearLayout? = null
-    private var nombreAudioUI: TextView? = null
-    private val accionesAudioUI=ArrayList<Button>()
     private var botonAgregarAudio: Button? = null
     private var botonUndoAudio: Button? = null
-    private var botonMuteAudio: Button? = null
-    private var botonDividirAudio: Button? = null
     private var audioSeleccionado: String? = null
     private val historialAudio=ArrayList<List<ClipAudioBract>>()
-    private val barrasAudio = LinkedHashMap<String, BarraAudio>()
+    private val barrasAudio = LinkedHashMap<Int, BarraAudio>()
     private var audioPlegado = false
     private val ondasAudio = HashMap<String, FloatArray>()
     private val ondasNoDisponibles = HashSet<String>()
@@ -230,6 +226,104 @@ internal class MotorAudio(
         var agotado = -1L
     }
     private val reproductoresAudio = LinkedHashMap<String, EstadoAudio>()
+    private fun finClip(a: ClipAudioBract): Int = a.inicio + a.salida - a.entrada
+    private fun finAudioMs(): Int = clipsAudio.maxOfOrNull { finClip(it) } ?: 0
+
+    private var recorridoAudio: android.widget.SeekBar?=null
+    private var extraAudio=0
+    private var ultimoScroll=-1
+    private var ultimoIndice=-1
+    private var ajustandoBarra=false
+
+    private fun posicionAudioPx(): Int = (desplazador?.scrollX ?: 0)+extraAudio
+
+    private fun actualizarRecorrido() {
+        val d=desplazador ?: return
+        val barra=recorridoAudio ?: return
+        if(ultimoScroll!=d.scrollX || ultimoIndice!=indice || enReproduccion || audioPlegado) extraAudio=0
+        ultimoScroll=d.scrollX; ultimoIndice=indice
+        val primera=celdas.firstOrNull()
+        if(primera==null || primera.width<=0 || d.width<=0) return
+        val paso=celdas.getOrNull(1)?.let { it.left-primera.left } ?: (primera.width+dp(separacionFotogramaUI))
+        val fin=finAudioMs()
+        val maximo=(primera.left+(fin.toDouble()*fps*paso/1000.0).roundToInt()-d.width+dp(18)).coerceAtLeast(0)
+        val mostrar=fin.toLong()*fps>cantidadFotogramas().toLong()*1000 && maximo>0
+        if(!mostrar) extraAudio=0
+        else if(extraAudio!=0) extraAudio=posicionAudioPx().coerceIn(0,maximo)-d.scrollX
+        ajustandoBarra=true
+        try {
+            barra.visibility=if(mostrar) View.VISIBLE else View.GONE
+            barra.isEnabled=!enReproduccion
+            barra.max=maximo
+            barra.progress=posicionAudioPx().coerceIn(0,maximo)
+        } finally { ajustandoBarra=false }
+    }
+    private fun moverVistaAudio(delta: Int) {
+        val d=desplazador ?: return
+        val barra=recorridoAudio
+        if(barra==null || barra.visibility!=View.VISIBLE) { desplazarProtegido(delta); return }
+        extraAudio=(posicionAudioPx()+delta).coerceIn(0,barra.max)-d.scrollX
+        invalidarBarrasAudio()
+    }
+    private fun limiteInicioAudio(): Int {
+        val duracion=(cantidadFotogramas().toLong()*1000L/fps.coerceAtLeast(1)).coerceAtMost(600000L).toInt()
+        return maxOf(duracion,finAudioMs()).coerceAtMost(600000)
+    }
+    private fun enfocarClip(a: ClipAudioBract) {
+        val d=desplazador ?: return
+        d.post {
+            d.postOnAnimation {
+                if(desplazador!==d || !d.isAttachedToWindow || audioSeleccionado!=a.id || enReproduccion) return@postOnAnimation
+                val primera=celdas.firstOrNull() ?: return@postOnAnimation
+                if(primera.width<=0 || d.width<=0) return@postOnAnimation
+                val paso=celdas.getOrNull(1)?.let { it.left-primera.left } ?: (primera.width+dp(separacionFotogramaUI))
+                if(paso<=0) return@postOnAnimation
+                val x=primera.left+(a.inicio.toDouble()*fps*paso/1000.0).roundToInt()
+                actualizarRecorrido()
+                val visible=x-posicionAudioPx()
+                if(visible<0 || visible>d.width-dp(32)) moverVistaAudio(visible-dp(18))
+                invalidarBarrasAudio()
+            }
+        }
+    }
+    private fun nombrePista(pista: Int): String = when(pista) {
+        pistaVoz -> "Voz"
+        else -> "Audio $pista"
+    }
+    private fun libreEnPista(a: ClipAudioBract): Boolean =
+        clipsAudio.none { it.id != a.id && it.pista == a.pista &&
+                it.inicio < finClip(a) && a.inicio < finClip(it) }
+
+    // Primer hueco a partir del cursor; nunca sobrescribir ni mezclar dos tomas en la misma fila.
+    private fun primerHueco(a: ClipAudioBract, pista: Int): Int {
+        var t = a.inicio
+        val largo = a.salida-a.entrada
+        for (otro in clipsAudio.filter { it.pista == pista && it.id != a.id }.sortedBy { it.inicio }) {
+            if (t+largo <= otro.inicio) break
+            if (t < finClip(otro)) t = finClip(otro)
+        }
+        return t
+    }
+    private fun colocarNuevoAudio(a: ClipAudioBract, voz: Boolean): ClipAudioBract? {
+        val pista = if (voz) pistaVoz else {
+            val preferida = audioSeleccionado?.let { clipPorArchivo(it)?.pista }?.takeIf { it in pistasImportacion }
+            val candidatas = listOfNotNull(preferida) + pistasImportacion.filter { it != preferida }
+            candidatas.firstOrNull { libreEnPista(a.copy(pista=it)) }
+                ?: candidatas.minByOrNull { primerHueco(a,it) } ?: 1
+        }
+        val inicio = primerHueco(a,pista)
+        if(inicio > 600000) { aviso("No hay espacio temporal para otro clip en esta pista"); return null }
+        return a.copy(pista=pista,inicio=inicio)
+    }
+    private fun avisarPosicion(a: ClipAudioBract, solicitado: Int, mensaje: String) {
+        val fuera = a.inicio.toLong()*fps >= cantidadFotogramas().toLong()*1000L
+        enfocarClip(a)
+        aviso(when {
+            fuera -> "$mensaje · Visible al continuar la línea de tiempo. Añade dibujos o mueve el clip para escucharlo."
+            a.inicio!=solicitado -> "$mensaje · Colocado en el siguiente hueco libre"
+            else -> mensaje
+        })
+    }
     private fun formatoTiempo(ms: Long): String {
         val minutos = (ms / 60000L).toString().padStart(2, '0')
         val segundos = (ms / 1000L % 60L).toString().padStart(2, '0')
@@ -292,29 +386,24 @@ internal class MotorAudio(
     fun actualizarAudioUI() {
         val ids=clipsAudio.map { it.id }
         if(audioSeleccionado !in ids) audioSeleccionado=null
-        if(barrasAudio.keys.toList()!=ids) {
+        val pistas=clipsAudio.map { it.pista }.distinct().sorted()
+        if(barrasAudio.keys.toList()!=pistas) {
             listaAudioUI?.let { caja ->
                 caja.removeAllViews(); barrasAudio.clear()
-                for(a in clipsAudio) {
-                    val barra=BarraAudio(a.id)
-                    barrasAudio[a.id]=barra
+                for(pista in pistas) {
+                    val barra=BarraAudio(pista)
+                    barrasAudio[pista]=barra
                     caja.addView(barra,LinearLayout.LayoutParams(-1,dp(32)))
                 }
             }
         }
         val visible=clipsAudio.isNotEmpty() && !audioPlegado
         val editable=!enReproduccion && !importandoAudio && !exportando()
-        val a=audioSeleccionado?.let { clipPorArchivo(it) }
+        // La selección no añade filas: el editor conserva su altura.
         panelAudio?.visibility=if(visible) View.VISIBLE else View.GONE
-        barraAccionesAudio?.visibility=if(visible && a!=null) View.VISIBLE else View.GONE
-        // El alto del lienzo no cambia al pulsar Play; los callbacks comprueban listo().
-        nombreAudioUI?.text=a?.let { "${it.nombre} · ${if(it.silenciado) "Mudo" else "${it.volumen}%"}" } ?: ""
-        botonMuteAudio?.text=if(a?.silenciado==true) "Activar" else "Silenciar"
-        accionesAudioUI.forEach { it.isEnabled=editable }
-        botonDividirAudio?.contentDescription=if(clipsAudio.size<maxPistasAudio) "Dividir en el fotograma actual" else "Dividir: libera una pista primero"
         botonAudio?.apply {
             text="♫ +"
-            contentDescription="Añadir audio: importar, grabar o mostrar/ocultar pistas. ${clipsAudio.size} de $maxPistasAudio"
+            contentDescription="Añadir audio: importar, grabar o mostrar/ocultar pistas. ${clipsAudio.size} clips"
             setTextColor(if(clipsAudio.isEmpty()) blanco else Color.parseColor("#72D1D1"))
             isEnabled=editable
         }
@@ -330,7 +419,7 @@ internal class MotorAudio(
         invalidarBarrasAudio()
         prepararOndasAudio()
     }
-    fun invalidarBarrasAudio() { barrasAudio.values.forEach { it.invalidate() } }
+    fun invalidarBarrasAudio() { actualizarRecorrido(); barrasAudio.values.forEach { it.invalidate() } }
     // ID de instancia, no el nombre del recurso compartido.
     private fun clipPorArchivo(id: String): ClipAudioBract? = clipsAudio.firstOrNull { it.id==id }
     private fun recordarEdicionAudio() {
@@ -346,13 +435,25 @@ internal class MotorAudio(
     }
     private fun seleccionarAudio(id: String?) {
         if(enReproduccion || importandoAudio || exportando()) return
-        audioSeleccionado=id?.takeIf { clipPorArchivo(it)!=null }; actualizarAudioUI()
+        val nuevo=id?.takeIf { clipPorArchivo(it)!=null }
+        if(audioSeleccionado==nuevo) return
+        audioSeleccionado=nuevo
+        invalidarBarrasAudio()
     }
-    private fun cambiarClipAudio(anterior: ClipAudioBract?, nuevo: ClipAudioBract?) {
+    private fun cambiarClipAudio(anterior: ClipAudioBract?, nuevo: ClipAudioBract?): Boolean {
         val i=if(anterior==null) -1 else clipsAudio.indexOfFirst { it===anterior }
-        if(anterior!=null && i<0) return
-        if(anterior==null && (nuevo==null || clipsAudio.size>=maxPistasAudio)) return
-        if(anterior==nuevo) return
+        if(anterior!=null && i<0) return false
+        if(anterior==null && (nuevo==null || clipsAudio.size>=maxClipsAudio)) return false
+        if(anterior==nuevo) return false
+        if(nuevo!=null && (nuevo.pista<0 || nuevo.inicio !in 0..600000)) {
+            aviso("Posición del clip fuera del límite de tiempo")
+            return false
+        }
+        if(nuevo!=null && (anterior==null || anterior.inicio!=nuevo.inicio ||
+                    finClip(anterior)!=finClip(nuevo) || anterior.pista!=nuevo.pista) && !libreEnPista(nuevo)) {
+            aviso("Hay otro clip en esa posición. Busca un hueco libre.")
+            return false
+        }
         recordarEdicionAudio(); soltarAudio()
         if(i>=0) {
             if(nuevo==null) clipsAudio.removeAt(i) else clipsAudio[i]=nuevo
@@ -364,12 +465,13 @@ internal class MotorAudio(
         audioSeleccionado=nuevo?.id ?: clipsAudio.getOrNull(i.coerceAtLeast(0))?.id
         marcarModificado()
         actualizarAudioUI()
+        return true
     }
     private fun nuevoIdAudio(): String=java.util.UUID.randomUUID().toString()+".audio"
     private fun tiempoCursorAudio(): Int=(indice.toLong()*1000/fps).toInt()
     private fun dividirAudio(a: ClipAudioBract) {
         if(!listo() || importandoAudio || clipPorArchivo(a.id)!==a) return
-        if(clipsAudio.size>=maxPistasAudio) { aviso("Libera una pista para dividir (máximo $maxPistasAudio)"); return }
+        if(clipsAudio.size>=maxClipsAudio) { aviso("Límite de $maxClipsAudio clips"); return }
         val partes=dividirAudioBract(a,tiempoCursorAudio(),nuevoIdAudio()) ?: run { aviso("Sitúa el fotograma dentro del audio para dividirlo"); return }
         recordarEdicionAudio(); soltarAudio()
         val i=clipsAudio.indexOf(a); clipsAudio[i]=partes.first; clipsAudio.add(i+1,partes.second)
@@ -377,8 +479,12 @@ internal class MotorAudio(
     }
     private fun duplicarAudio(a: ClipAudioBract) {
         if(!listo() || importandoAudio || clipPorArchivo(a.id)!==a) return
-        if(clipsAudio.size>=maxPistasAudio) { aviso("Máximo $maxPistasAudio pistas"); return }
-        cambiarClipAudio(null,a.copy(id=nuevoIdAudio(),inicio=tiempoCursorAudio()))
+        if(clipsAudio.size>=maxClipsAudio) { aviso("Máximo $maxClipsAudio clips"); return }
+        val solicitado=tiempoCursorAudio()
+        val copia=a.copy(id=nuevoIdAudio(),inicio=solicitado)
+        val nuevo=copia.copy(inicio=primerHueco(copia,a.pista))
+        if(nuevo.inicio<=600000 && cambiarClipAudio(null,nuevo)) avisarPosicion(nuevo,solicitado,"Clip duplicado")
+        else if(nuevo.inicio>600000) aviso("No hay espacio temporal para duplicar")
     }
     private fun cancelarImportacionAudio() {
         sesionAudio++
@@ -388,7 +494,7 @@ internal class MotorAudio(
     }
     private fun importarAudio(reemplazar: ClipAudioBract? = null) {
         if (!listo() || importandoAudio) return
-        if(reemplazar==null && clipsAudio.size>=maxPistasAudio) { aviso("Máximo $maxPistasAudio pistas de audio"); return }
+        if(reemplazar==null && clipsAudio.size>=maxClipsAudio) { aviso("Máximo $maxClipsAudio clips de audio"); return }
         if(reemplazar!=null && clipsAudio.none { it===reemplazar }) return
         cancelarOndasAudio()
         var c=contexto
@@ -448,10 +554,15 @@ internal class MotorAudio(
                         if(token!=sesionAudio || !montado() || !lienzo.isAttachedToWindow) { archivo.delete(); return@post }
                         importandoAudio=false
                         if(clip!=null && !enReproduccion && !exportando() &&
-                            (if(reemplazar==null) clipsAudio.size<maxPistasAudio else clipsAudio.any { it===reemplazar })) {
+                            (if(reemplazar==null) clipsAudio.size<maxClipsAudio else clipsAudio.any { it===reemplazar })) {
                             audioPlegado=false
-                            cambiarClipAudio(reemplazar,clip.copy(inicio=reemplazar?.inicio ?: tiempoCursorAudio(),volumen=reemplazar?.volumen ?: 100, silenciado=reemplazar?.silenciado ?: false,id=reemplazar?.id ?: clip.id))
-                            aviso("Audio importado")
+                            val solicitado=reemplazar?.inicio ?: tiempoCursorAudio()
+                            val base=clip.copy(inicio=solicitado,volumen=reemplazar?.volumen ?: 100,
+                                silenciado=reemplazar?.silenciado ?: false,id=reemplazar?.id ?: clip.id)
+                            val colocado=if(reemplazar!=null) base.copy(pista=reemplazar.pista)
+                            else colocarNuevoAudio(base,false)
+                            if(colocado!=null && cambiarClipAudio(reemplazar,colocado)) avisarPosicion(colocado,solicitado,"Audio importado")
+                            else archivo.delete()
                         } else { archivo.delete(); aviso(fallo ?: "Importación cancelada") }
                         actualizarAudioUI()
                     }
@@ -469,10 +580,10 @@ internal class MotorAudio(
             orientation=LinearLayout.VERTICAL
             setPadding(dp(20),dp(10),dp(20),dp(8))
         }
-        val disponible=clipsAudio.size<maxPistasAudio
+        val disponible=clipsAudio.size<maxClipsAudio
         val resumen=TextView(contexto).apply {
-            text=if(disponible) "${clipsAudio.size} de $maxPistasAudio pistas · Añade sonido desde el fotograma ${indice+1}"
-            else "Las $maxPistasAudio pistas están ocupadas. Puedes reemplazar o eliminar un clip."
+            text=if(disponible) "${clipsAudio.size} clips · ${clipsAudio.map { it.pista }.distinct().size} pistas · Fotograma ${indice+1}"
+            else "Límite de $maxClipsAudio clips. Puedes reemplazar o eliminar uno."
             textSize=13f; setPadding(0,0,0,dp(10))
         }
         caja.addView(resumen)
@@ -503,10 +614,6 @@ internal class MotorAudio(
             }
         }
         ventana.show()
-    }
-    private fun conAudioSeleccionado(accion: (ClipAudioBract)->Unit) {
-        if(!listo() || importandoAudio) return
-        audioSeleccionado?.let { clipPorArchivo(it) }?.let(accion)
     }
     private fun quitarAudio(a: ClipAudioBract) {
         AlertDialog.Builder(contexto).setTitle("¿Eliminar ${a.nombre}?")
@@ -557,26 +664,36 @@ internal class MotorAudio(
                 }
             }.setNegativeButton("Cerrar",null).show()
     }
-    private fun montarAccionesAudio(caja: LinearLayout) {
-        accionesAudioUI.clear()
-        val contenedor=LinearLayout(contexto).apply { orientation=LinearLayout.VERTICAL; visibility=View.GONE }
-        barraAccionesAudio=contenedor
-        val cabecera=fila()
-        val nombre=TextView(contexto).apply { textSize=11f; setTextColor(blanco); maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END; setPadding(dp(4),0,dp(4),0) }
-        nombreAudioUI=nombre; cabecera.addView(nombre,LinearLayout.LayoutParams(0,-2,1f))
-        val recorte=boton("Recortar","Ajustar inicio y final del audio") { conAudioSeleccionado { ajustesAudio(it) } }.apply { textSize=11f }
-        val mas=boton("···","Más opciones: duplicar, cambiar nombre y restaurar recorte") { conAudioSeleccionado { menuPistaAudio(it) } }.apply { textSize=11f }
-        val cerrar=boton("×","Cerrar edición de audio") { seleccionarAudio(null) }.apply { textSize=17f }
-        accionesAudioUI.add(recorte); accionesAudioUI.add(mas); accionesAudioUI.add(cerrar)
-        cabecera.addView(recorte,LinearLayout.LayoutParams(dp(64),dp(30)).apply { marginEnd=dp(3) })
-        cabecera.addView(mas,LinearLayout.LayoutParams(dp(34),dp(30)).apply { marginEnd=dp(3) })
-        cabecera.addView(cerrar,LinearLayout.LayoutParams(dp(34),dp(30)))
-        contenedor.addView(cabecera,LinearLayout.LayoutParams(-1,dp(30)))
-        val fila= fila()
-        fun accion(t: String, desc: String=t, f: ()->Unit): Button {
-            val b=boton(t,desc,f).apply { textSize=11f; setPadding(dp(2),0,dp(2),0); setSingleLine(true) }
-            fila.addView(b,LinearLayout.LayoutParams(0,dp(36),1f).apply { marginEnd=dp(2) })
-            accionesAudioUI.add(b); return b
+    /** Menú contextual flotante: no modifica el tamaño del lienzo ni de la línea de tiempo. */
+    private fun mostrarAccionesClip(a: ClipAudioBract) {
+        if(!listo() || importandoAudio || enReproduccion || exportando() || clipPorArchivo(a.id)!==a) return
+        val ancla=barrasAudio[a.pista]?.takeIf { it.isShown && it.isAttachedToWindow }
+            ?: botonAudio?.takeIf { it.isShown && it.isAttachedToWindow } ?: return
+        val menu=android.widget.PopupMenu(contexto,ancla)
+        menu.menu.add(0,1,0,"Recortar")
+        menu.menu.add(0,2,1,"Volumen")
+        menu.menu.add(0,3,2,if(a.silenciado) "Activar sonido" else "Silenciar")
+        menu.menu.add(0,4,3,"Dividir aquí").isEnabled=clipsAudio.size<maxClipsAudio
+        menu.menu.add(0,5,4,"Cambiar archivo")
+        menu.menu.add(0,6,5,"Más opciones")
+        menu.menu.add(0,7,6,"Borrar clip")
+        menu.menu.add(0,8,7,"Quitar selección")
+        menu.setOnMenuItemClickListener { item ->
+            if(!listo() || importandoAudio || enReproduccion || exportando() || clipPorArchivo(a.id)!==a) {
+                false
+            } else {
+                when(item.itemId) {
+                    1 -> ajustesAudio(a)
+                    2 -> volumenAudio(a)
+                    3 -> cambiarClipAudio(a,a.copy(silenciado=!a.silenciado))
+                    4 -> dividirAudio(a)
+                    5 -> importarAudio(a)
+                    6 -> menuPistaAudio(a)
+                    7 -> quitarAudio(a)
+                    8 -> seleccionarAudio(null)
+                }
+                true
+            }
         }
         accion("Volumen") { conAudioSeleccionado { volumenAudio(it) } }
         botonMuteAudio=accion("Mudo","Silenciar o activar sonido") { conAudioSeleccionado { cambiarClipAudio(it,it.copy(silenciado=!it.silenciado)) } }
@@ -599,7 +716,7 @@ internal class MotorAudio(
             })
             return texto to barra
         }
-        val duracionProyecto=(cantidadFotogramas().toLong()*1000/fps).toInt().coerceAtLeast(1)
+        val duracionProyecto=limiteInicioAudio().coerceAtLeast(1)
         val tiempo: (Int)->String={ formatoTiempo(it.toLong()) }
         val inicio=campo("Inicio en la animación",clip.inicio,maxOf(clip.inicio,duracionProyecto-1),tiempo).second
         val entrada=campo("Recortar desde",clip.entrada,clip.duracion-1,tiempo).second
@@ -611,13 +728,13 @@ internal class MotorAudio(
         ventana.show()
         ventana.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             if(entrada.progress>=salida.progress) { aviso("El final debe ser posterior al inicio"); return@setOnClickListener }
-            if(listo() && !importandoAudio) cambiarClipAudio(clip,clip.copy(inicio=inicio.progress,entrada=entrada.progress,salida=salida.progress,volumen=volumen.progress))
-            ventana.dismiss()
+            val nuevo=clip.copy(inicio=inicio.progress,entrada=entrada.progress,salida=salida.progress,volumen=volumen.progress)
+            if(listo() && !importandoAudio && (nuevo==clip || cambiarClipAudio(clip,nuevo))) ventana.dismiss()
         }
     }
 
-    /** Una pista, ondas PCM reales y edición no destructiva por arrastre. */
-    private inner class BarraAudio(private val idAudio: String): View(contexto) {
+    /** Una fila por pista, varios clips seleccionables y recortables. */
+    private inner class BarraAudio(private val pista: Int): View(contexto) {
         private val p=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         private val fondo=Color.parseColor("#315D61")
         private val onda=Color.parseColor("#72D1D1")
@@ -625,83 +742,121 @@ internal class MotorAudio(
         private var original: ClipAudioBract?=null
         private var previo: ClipAudioBract?=null
         private var modo=0 // 1 mover, 2 entrada, 3 salida
-        private var xInicio=0f; private var xDedo=0f; private var scrollInicio=0
+        private var xInicio=0f; private var yInicio=0f; private var xDedo=0f; private var scrollInicio=0
         private var movido=false
         private var tocaClip=false
-        private val umbral=android.view.ViewConfiguration.get(contexto).scaledTouchSlop
-        init { isClickable=true; contentDescription="Audio. Arrastra el centro para moverlo o los extremos para recortar. Toca para editar." }
+        private val umbral=maxOf(android.view.ViewConfiguration.get(contexto).scaledTouchSlop,dp(12))
+        init { isClickable=true; contentDescription="${nombrePista(pista)}. Toca para seleccionar, vuelve a tocar para editar. Arrastra horizontalmente para mover o recortar." }
+        private var desplazaVacio=false
         private fun paso(): Float {
             val primera=celdas.firstOrNull() ?: return 0f
             if(primera.width<=0) return 0f
             return (celdas.getOrNull(1)?.let { it.left-primera.left } ?: (primera.width+dp(separacionFotogramaUI))).toFloat()
         }
-        private fun x0(): Float=((celdas.firstOrNull()?.left ?: 0)-(desplazador?.scrollX ?: 0)).toFloat()
+        private fun x0(): Float=((celdas.firstOrNull()?.left ?: 0)-posicionAudioPx()).toFloat()
         private fun xMs(ms: Int, paso: Float): Float=x0()+ms*fps/1000f*paso
         private fun fin(a: ClipAudioBract)=a.inicio+a.salida-a.entrada
         private fun recalcular() {
             val a=original ?: return
             val paso=paso(); if(paso<=0f) return
-            val deltaPx=xDedo-xInicio+(desplazador?.scrollX ?: 0)-scrollInicio
+            val deltaPx=xDedo-xInicio+posicionAudioPx()-scrollInicio
             val delta=(deltaPx*1000f/(paso*fps)).roundToInt()
-            val maxInicio=((cantidadFotogramas()-1).coerceAtLeast(0)*1000f/fps).roundToInt()
-            previo=ajustarAudioArrastre(a,modo,delta,maxInicio)
+            val maxInicio=limiteInicioAudio()
+            val candidato=ajustarAudioArrastre(a,modo,delta,maxInicio)
+            if(libreEnPista(candidato)) previo=candidato
             invalidate()
         }
         private val avanzarBorde=object: Runnable {
             override fun run() {
-                if(original==null || !movido || enReproduccion || barrasAudio[idAudio]!==this@BarraAudio) return
+                if(original==null || !movido || enReproduccion || barrasAudio[pista]!==this@BarraAudio) return
                 if(desplazador==null) return
                 val dx=when { xDedo<dp(22) -> -dp(9); xDedo>width-dp(22) -> dp(9); else -> 0 }
                 if(dx!=0) {
-                    desplazarProtegido(dx)
+                    moverVistaAudio(dx)
                     recalcular()
                 }
                 postDelayed(this,32L)
             }
         }
         private fun cancelarGesto() {
-            original=null; previo=null; modo=0; movido=false
+            original=null; previo=null; modo=0; movido=false; desplazaVacio=false
             removeCallbacks(avanzarBorde); parent?.requestDisallowInterceptTouchEvent(false); invalidate()
         }
-        override fun performClick(): Boolean { super.performClick(); seleccionarAudio(idAudio); return true }
+        override fun performClick(): Boolean { super.performClick(); return true }
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if(e.actionMasked==MotionEvent.ACTION_DOWN) {
                 if(enReproduccion || importandoAudio || exportando()) return false
-                val a=clipPorArchivo(idAudio) ?: return false
                 val paso=paso(); if(paso<=0f) return false
+                xInicio=e.x; yInicio=e.y; xDedo=e.x
+                val candidatos=clipsAudio.filter { it.pista==pista }
+                val a=candidatos.firstOrNull { e.x>=xMs(it.inicio,paso) && e.x<xMs(fin(it),paso) }
+                    ?: candidatos.minByOrNull { minOf(kotlin.math.abs(e.x-xMs(it.inicio,paso)),kotlin.math.abs(e.x-xMs(fin(it),paso))) }
+                        ?.takeIf { e.x>=xMs(it.inicio,paso)-dp(5) && e.x<=xMs(fin(it),paso)+dp(5) }
+                if(a==null) {
+                    desplazaVacio=true; movido=false
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
                 val l=xMs(a.inicio,paso); val r=xMs(fin(a),paso)
-                val bordeProyecto=x0()+cantidadFotogramas()*paso
-                val radio=minOf(dp(14).toFloat(),(r-l)/3f).coerceAtLeast(dp(4).toFloat())
-                val visible=r>0f && l<width && minOf(r,bordeProyecto)>l
-                tocaClip=!visible || (e.x>=l-dp(5) && e.x<=minOf(r,bordeProyecto)+dp(5))
+                val radio=minOf(dp(10).toFloat(),(r-l)/3f).coerceAtLeast(1f)
+                tocaClip=e.x>=l-dp(5) && e.x<=r+dp(5)
                 modo=when {
-                    e.x<l-dp(5) || e.x>minOf(r,bordeProyecto)+dp(5) -> 0
-                    kotlin.math.abs(e.x-l)<=radio && l in 0f..width.toFloat() -> 2
-                    kotlin.math.abs(e.x-r)<=radio && r<=bordeProyecto && r in 0f..width.toFloat() -> 3
+                    !tocaClip -> 0
+                    audioSeleccionado==a.id && kotlin.math.abs(e.x-l)<=radio && l in 0f..width.toFloat() -> 2
+                    audioSeleccionado==a.id && kotlin.math.abs(e.x-r)<=radio && r in 0f..width.toFloat() -> 3
                     else -> 1
                 }
                 // No redimensionar el panel durante el gesto; la selección se aplica al soltar.
-                original=a; previo=a; xInicio=e.x; xDedo=e.x; scrollInicio=desplazador?.scrollX ?: 0; movido=false
+                original=a; previo=a; xInicio=e.x; xDedo=e.x; scrollInicio=posicionAudioPx(); movido=false
                 parent?.requestDisallowInterceptTouchEvent(true); return true
+            }
+            if(desplazaVacio) {
+                when(e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        if(enReproduccion || importandoAudio || exportando()) { cancelarGesto(); return true }
+                        val dx=kotlin.math.abs(e.x-xInicio); val dy=kotlin.math.abs(e.y-yInicio)
+                        if(!movido && dy>umbral && dy>=dx) { cancelarGesto(); return true }
+                        if(!movido && dx>umbral && dx>dy*1.2f) movido=true
+                        if(movido) {
+                            val delta=(xDedo-e.x).roundToInt()
+                            if(delta!=0) { moverVistaAudio(delta); xDedo-=delta }
+                        }
+                    }
+                    MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancelarGesto()
+                }
+                return true
             }
             val a=original ?: return false
             when(e.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
-                    if(enReproduccion || clipPorArchivo(idAudio)!==a) { cancelarGesto(); return true }
+                    if(enReproduccion || clipPorArchivo(a.id)!==a) { cancelarGesto(); return true }
                     xDedo=e.x
-                    if(!movido && kotlin.math.abs(xDedo-xInicio)>umbral) {
-                        movido=true
-                        if(modo!=0) postDelayed(avanzarBorde,32L)
+                    if(!movido) {
+                        val dx=kotlin.math.abs(xDedo-xInicio)
+                        val dy=kotlin.math.abs(e.y-yInicio)
+                        if(dy>umbral && dy>=dx) { cancelarGesto(); return true }
+                        if(dx>umbral && dx>dy*1.2f) {
+                            movido=true
+                            if(modo!=0) postDelayed(avanzarBorde,32L)
+                        }
                     }
                     if(movido && modo!=0) recalcular()
                 }
                 MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> cancelarGesto()
                 MotionEvent.ACTION_UP -> {
-                    val arrastre=movido; val nuevo=previo
+                    val arrastre=movido; val nuevo=previo; val tocado=tocaClip
+                    val toqueQuieto=kotlin.math.abs(e.x-xInicio)<=umbral && kotlin.math.abs(e.y-yInicio)<=umbral
                     cancelarGesto()
-                    if(clipPorArchivo(idAudio)===a && !enReproduccion && !importandoAudio && !exportando()) {
-                        if(arrastre) { if(nuevo!=null && nuevo!=a && listo()) cambiarClipAudio(a,nuevo) else if(tocaClip) seleccionarAudio(idAudio) }
-                        else if(tocaClip) performClick() else seleccionarAudio(null)
+                    if(clipPorArchivo(a.id)===a && !enReproduccion && !importandoAudio && !exportando()) {
+                        if(arrastre) {
+                            if(nuevo!=null && nuevo!=a && listo()) cambiarClipAudio(a,nuevo)
+                            else if(tocado) seleccionarAudio(a.id)
+                        } else if(tocado && toqueQuieto) {
+                            performClick()
+                            if(audioSeleccionado==a.id || e.eventTime-e.downTime>=android.view.ViewConfiguration.getLongPressTimeout()) {
+                                seleccionarAudio(a.id); mostrarAccionesClip(a)
+                            } else seleccionarAudio(a.id)
+                        }
                     }
                 }
             }
@@ -710,12 +865,36 @@ internal class MotorAudio(
         override fun onDetachedFromWindow() { cancelarGesto(); super.onDetachedFromWindow() }
         override fun onDraw(c: android.graphics.Canvas) {
             super.onDraw(c)
-            val a=previo ?: clipPorArchivo(idAudio) ?: return
             val paso=paso(); if(paso<=0f) return
+            // El área que supera los dibujos sigue siendo editable, no se sustituye por una lista.
+            val finDibujos=x0()+cantidadFotogramas()*paso
+            if(finDibujos<width) {
+                p.color=0x183DA5A5
+                c.drawRect(finDibujos.coerceAtLeast(0f),0f,width.toFloat(),height.toFloat(),p)
+            }
+            for(clip in clipsAudio) {
+                if(clip.pista!=pista) continue
+                val a=previo?.takeIf { it.id==clip.id } ?: clip
+                dibujarClip(c,a,paso)
+            }
+            if(finDibujos in 0f..width.toFloat()) {
+                p.color=gris; p.strokeWidth=1f
+                c.drawLine(finDibujos,0f,finDibujos,height.toFloat(),p)
+            }
+            val seleccionado=audioSeleccionado?.let { clipPorArchivo(it)?.pista==pista } == true
+            if(seleccionado && !enReproduccion) {
+                val cursorX=x0()+indice*paso
+                if(cursorX in 0f..width.toFloat()) {
+                    p.color=Color.parseColor("#E8B95F"); p.strokeWidth=dp(1).toFloat().coerceAtLeast(1f)
+                    c.drawLine(cursorX,0f,cursorX,height.toFloat(),p)
+                }
+            }
+        }
+        private fun dibujarClip(c: android.graphics.Canvas, a: ClipAudioBract, paso: Float) {
             val l=xMs(a.inicio,paso); val rReal=xMs(fin(a),paso)
-            val r=minOf(rReal,x0()+cantidadFotogramas()*paso)
+            val r=rReal
             val top=dp(2).toFloat(); val bottom=height-top; val centro=(top+bottom)/2f
-            val seleccionado=audioSeleccionado==idAudio || (movido && modo!=0)
+            val seleccionado=audioSeleccionado==a.id || (movido && modo!=0 && original?.id==a.id)
             p.color=if(a.silenciado) Color.parseColor("#414A50") else fondo
             if(r>l && r>0 && l<width) {
                 c.drawRoundRect(l,top,r,bottom,dp(4).toFloat(),dp(4).toFloat(),p)
@@ -744,7 +923,7 @@ internal class MotorAudio(
                     p.color=if(a.silenciado) Color.parseColor("#414A50") else fondo
                     c.drawRect(izq+dp(5),top,der-dp(5),top+dp(12),p)
                     p.color=claro; p.textSize=dp(10).toFloat()
-                    val titulo="${a.nombre}${if(a.silenciado) " · Mudo" else ""}"
+                    val titulo="${if(a.pista==pistaVoz && !a.nombre.startsWith("Voz")) "Voz · " else ""}${a.nombre}${if(a.silenciado) " · Mudo" else ""}"
                     val maxTexto=(der-izq-dp(15)).coerceAtLeast(0f)
                     val cantidad=p.breakText(titulo,true,maxTexto,null)
                     if(cantidad>0) c.drawText(titulo.substring(0,cantidad),izq+dp(7),top+dp(10),p)
@@ -759,48 +938,69 @@ internal class MotorAudio(
                     c.drawRoundRect(l+1f,top+1f,r-1f,bottom-1f,dp(4).toFloat(),dp(4).toFloat(),p)
                     p.style=android.graphics.Paint.Style.FILL
                 }
-            } else {
-                p.color=gris; p.textSize=dp(11).toFloat(); c.drawText("♫ Audio · fuera de esta vista",dp(5).toFloat(),centro-(p.ascent()+p.descent())/2f,p)
-            }
-            if(seleccionado && !enReproduccion) {
-                val cursorX=x0()+indice*paso
-                // Las celdas se seleccionan por su centro; el corte usa el inicio del fotograma.
-                if(cursorX in 0f..width.toFloat()) {
-                    p.color=Color.parseColor("#E8B95F"); p.strokeWidth=dp(1).toFloat().coerceAtLeast(1f)
-                    c.drawLine(cursorX,0f,cursorX,height.toFloat(),p)
-                }
             }
         }
     }
 
+    // Mantener solo los activos y el siguiente clip de cada pista.
+    private val deseadosAudio=LinkedHashSet<String>()
+    private val siguienteAudio=LinkedHashMap<Int,ClipAudioBract>()
+    private val audioFallidos=HashSet<String>()
+    private val liberarAudio=ArrayList<String>()
     fun prepararAudioPlay() {
         soltarAudio()
+        // Con hasta tres clips, conservar la preparación que ya funcionaba.
+        if(clipsAudio.size<=3) clipsAudio.forEach { prepararClipAudio(it) }
+        else actualizarReproductores(0L)
+    }
+    private fun actualizarReproductores(tiempo: Long) {
+        if(clipsAudio.size<=3) return
+        val duracion=(cantidadFotogramas().toLong()*1000L+fps-1)/fps
+        if(duracion<=0) return
+        deseadosAudio.clear(); siguienteAudio.clear()
         for(a in clipsAudio) {
-            val f=archivoAudio(a.archivo)
-            if(!f.isFile) { aviso("Audio no disponible: ${a.nombre}"); continue }
-            try {
-                val m=android.media.MediaPlayer()
-                val e=EstadoAudio(a,m)
-                reproductoresAudio[a.id]=e
-                m.setAudioAttributes(android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                m.setOnPreparedListener { listo ->
-                    if(reproductoresAudio[a.id]!==e) return@setOnPreparedListener
-                    e.preparado=true
-                    try { val v=if(a.silenciado) 0f else a.volumen/100f; listo.setVolume(v,v); sincronizarAudioAhora() }
-                    catch(_: Exception) { soltarPistaAudio(a.id); aviso("No se pudo reproducir ${a.nombre}") }
+            if(a.inicio>=duracion || a.id in audioFallidos || a.silenciado || a.volumen==0) continue
+            if(a.posicion(tiempo)!=null) deseadosAudio.add(a.id)
+            else {
+                val distancia=if(a.inicio>tiempo) a.inicio-tiempo else duracion-tiempo+a.inicio
+                if(distancia<=600L) {
+                    val anterior=siguienteAudio[a.pista]
+                    val dAnterior=anterior?.let { if(it.inicio>tiempo) it.inicio-tiempo else duracion-tiempo+it.inicio }
+                    if(dAnterior==null || distancia<dAnterior) siguienteAudio[a.pista]=a
                 }
-                m.setOnSeekCompleteListener {
-                    if(reproductoresAudio[a.id]===e) { e.buscando=false; sincronizarAudioAhora() }
-                }
-                m.setOnCompletionListener { if(reproductoresAudio[a.id]===e) { e.sonando=false; e.agotado=e.ciclo } }
-                m.setOnErrorListener { _,_,_ ->
-                    if(reproductoresAudio[a.id]===e) { soltarPistaAudio(a.id); aviso("Audio no compatible: ${a.nombre}") }
-                    true
-                }
-                m.setDataSource(f.absolutePath); m.prepareAsync()
-            } catch(_: Exception) { soltarPistaAudio(a.id); aviso("No se pudo abrir ${a.nombre}") }
+            }
         }
+        for(a in siguienteAudio.values) deseadosAudio.add(a.id)
+        liberarAudio.clear()
+        for(id in reproductoresAudio.keys) if(id !in deseadosAudio) liberarAudio.add(id)
+        for(id in liberarAudio) soltarPistaAudio(id)
+        for(a in clipsAudio) if(a.id in deseadosAudio && a.id !in reproductoresAudio) prepararClipAudio(a)
+    }
+    private fun prepararClipAudio(a: ClipAudioBract) {
+        val f=archivoAudio(a.archivo)
+        if(!f.isFile) { audioFallidos.add(a.id); aviso("Audio no disponible: ${a.nombre}"); return }
+        try {
+            val m=android.media.MediaPlayer()
+            val e=EstadoAudio(a,m)
+            reproductoresAudio[a.id]=e
+            m.setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            m.setOnPreparedListener { listo ->
+                if(reproductoresAudio[a.id]!==e) return@setOnPreparedListener
+                e.preparado=true
+                try { val v=if(a.silenciado) 0f else a.volumen/100f; listo.setVolume(v,v); sincronizarAudioAhora() }
+                catch(_: Exception) { audioFallidos.add(a.id); soltarPistaAudio(a.id); aviso("No se pudo reproducir ${a.nombre}") }
+            }
+            m.setOnSeekCompleteListener {
+                if(reproductoresAudio[a.id]===e) { e.buscando=false; sincronizarAudioAhora() }
+            }
+            m.setOnCompletionListener { if(reproductoresAudio[a.id]===e) { e.sonando=false; e.agotado=e.ciclo } }
+            m.setOnErrorListener { _,_,_ ->
+                if(reproductoresAudio[a.id]===e) { audioFallidos.add(a.id); soltarPistaAudio(a.id); aviso("Audio no compatible: ${a.nombre}") }
+                true
+            }
+            m.setDataSource(f.absolutePath); m.prepareAsync()
+        } catch(_: Exception) { audioFallidos.add(a.id); soltarPistaAudio(a.id); aviso("No se pudo abrir ${a.nombre}") }
     }
     private fun sincronizarAudioAhora() {
         if(!reproduciendo || cantidadFotogramas()==0) return
@@ -808,10 +1008,11 @@ internal class MotorAudio(
         sincronizarAudioPlay(transcurrido*fps)
     }
     fun sincronizarAudioPlay(relojFrames: Long) {
-        if(cantidadFotogramas()==0 || reproductoresAudio.isEmpty()) return
+        if(cantidadFotogramas()==0 || clipsAudio.isEmpty()) return
         val longitud=cantidadFotogramas().toLong()*1000L
         val ciclo=relojFrames/longitud
         val tiempo=(relojFrames%longitud)/fps
+        actualizarReproductores(tiempo)
         // Cada pista conserva el mecanismo de 0.13.5: sin seeks periódicos.
         // Usar índices de clips evita asignaciones de listas en cada actualización.
         for(i in clipsAudio.indices) {
@@ -840,7 +1041,7 @@ internal class MotorAudio(
                     }
                 }
                 if(!e.sonando) { m.start(); e.sonando=true }
-            } catch(_: Exception) { soltarPistaAudio(a.id); aviso("Se detuvo ${a.nombre}") }
+            } catch(_: Exception) { audioFallidos.add(a.id); soltarPistaAudio(a.id); aviso("Se detuvo ${a.nombre}") }
         }
     }
     private fun soltarPistaAudio(id: String) {
@@ -850,6 +1051,7 @@ internal class MotorAudio(
     fun soltarAudio() {
         for(e in reproductoresAudio.values) try { e.reproductor.release() } catch(_: Exception) {}
         reproductoresAudio.clear()
+        audioFallidos.clear()
     }
 
     // Añadir sonido: archivos del dispositivo o una grabación propia.
@@ -874,7 +1076,7 @@ internal class MotorAudio(
     }
 
     private fun solicitarMicrofono() {
-        if (!listo() || importandoAudio || clipsAudio.size >= maxPistasAudio) return
+        if (!listo() || importandoAudio || clipsAudio.size >= maxClipsAudio) return
         val permiso = android.Manifest.permission.RECORD_AUDIO
         if (contexto.checkSelfPermission(permiso) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             grabarVoz(); return
@@ -953,7 +1155,23 @@ internal class MotorAudio(
         panelAudio?.let { audio ->
             val lista=LinearLayout(contexto).apply { orientation=LinearLayout.VERTICAL }
             listaAudioUI=lista; audio.addView(lista,LinearLayout.LayoutParams(-1,-2))
-            montarAccionesAudio(audio)
+            val barra=android.widget.SeekBar(contexto).apply {
+                contentDescription="Recorrer las pistas de audio"
+                visibility=View.GONE
+                setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(b: android.widget.SeekBar?, valor: Int, usuario: Boolean) {
+                        if(usuario && !ajustandoBarra && !enReproduccion) {
+                            extraAudio=valor-(desplazador?.scrollX ?: 0)
+                            barrasAudio.values.forEach { it.invalidate() }
+                        }
+                    }
+                    override fun onStartTrackingTouch(b: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(b: android.widget.SeekBar?) {}
+                })
+            }
+            recorridoAudio=barra
+            audio.addView(barra,LinearLayout.LayoutParams(-1,dp(28)))
+
         }
         cuerpoTiempo.addView(requireNotNull(panelAudio),LinearLayout.LayoutParams(-1,-2))
     }
@@ -970,12 +1188,25 @@ internal class MotorAudio(
     }
     fun cargarDe(objeto: JSONObject) {
         val listaAudio=objeto.optJSONArray("audio_v2")
-        if(listaAudio!=null) {
-            for(i in 0 until minOf(listaAudio.length(),maxPistasAudio)) {
-                val a=listaAudio.optJSONObject(i)?.let { ClipAudioBract.leer(it) } ?: continue
-                if(clipsAudio.none { it.id==a.id }) clipsAudio.add(a)
+        fun cargarClip(a: ClipAudioBract) {
+            if(clipsAudio.any { it.id==a.id }) return
+            // Proyectos viejos: identificar las tomas antiguas por su nombre automático.
+            // No cambiar tiempo ni perder clips superpuestos: conservarlos en otra fila.
+            val preferida=if(a.pista>=0) a.pista else if(a.nombre.startsWith("Voz ")) pistaVoz else 1
+            var candidato=a.copy(pista=preferida)
+            if(!libreEnPista(candidato)) {
+                var alternativa=1
+                while(!libreEnPista(a.copy(pista=alternativa))) alternativa++
+                candidato=a.copy(pista=alternativa)
             }
-        } else objeto.optJSONObject("audio_v1")?.let { ClipAudioBract.leer(it) }?.let { clipsAudio.add(it) }
+            clipsAudio.add(candidato)
+        }
+        if(listaAudio!=null) {
+            for(i in 0 until listaAudio.length()) {
+                val a=listaAudio.optJSONObject(i)?.let { ClipAudioBract.leer(it) } ?: continue
+                cargarClip(a)
+            }
+        } else objeto.optJSONObject("audio_v1")?.let { ClipAudioBract.leer(it) }?.let { cargarClip(it) }
     }
 }
 
