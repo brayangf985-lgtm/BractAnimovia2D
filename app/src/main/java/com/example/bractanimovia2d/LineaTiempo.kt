@@ -464,6 +464,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             separacionFotogramaUI)
     }
     // Alturas compactas del panel de capas; se conserva cada control.
+    private val medidasUI = MedidasTiempoBract()
     private fun altoTarjetaCapaUI() = dp(medidasUI.altoCapa)
     private fun pasoTarjetaCapaUI() = altoTarjetaCapaUI() + dp(2)
     private val restaurarUICompacta = ArrayList<() -> Unit>()
@@ -495,6 +496,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private var scrollCapas: android.widget.ScrollView? = null
     private var etiquetaCapas: TextView? = null
     private var eliminarCapa: Button? = null
+    private var capaAnterior: Button? = null
+    private var capaSiguiente: Button? = null
     private var crearCapa: Button? = null
     private var ajustesCapas: Button? = null
     private var capasFotograma = -1
@@ -1921,6 +1924,47 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 } catch (_: Exception) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("No se pudo eliminar la capa") }
                 catch (_: OutOfMemoryError) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("Memoria insuficiente") }
             }.show()
+    }
+
+    private fun eliminarPistasVacias() {
+        if (!formatoPistas || !listo() || pistas.size <= 1) return
+        try {
+            capturarActual(false, false)
+            val ocupadas = HashSet<String>()
+            for (f in fotogramas) {
+                val cs = listaPista(documentoPista(f))
+                for (i in 0 until cs.length()) {
+                    val c = cs.getJSONObject(i)
+                    // Si el contenido es desconocido, conservarlo por seguridad.
+                    val trazos = c.optJSONArray("trazos")
+                    if (trazos == null || trazos.length() > 0) ocupadas.add(c.getString("id"))
+                }
+            }
+            ocupadas.addAll(tramosObjeto.values.map { it.capa })
+            val elegida = pistas[pistaActiva].getString("id")
+            val quitar = pistas.filter { it.getString("id") !in ocupadas && !it.optBoolean("bloqueada", false) }
+                .map { it.getString("id") }.toMutableSet()
+            if (quitar.size == pistas.size) quitar.remove(elegida)
+            if (quitar.isEmpty()) { aviso("No hay capas vacías que eliminar"); return }
+            val firma = firmaPistas()
+            val originales = fotogramas.toList()
+            AlertDialog.Builder(contexto).setTitle("Eliminar capas vacías")
+                .setMessage("Se quitarán ${quitar.size} capas sin dibujos en ningún fotograma. Las capas con dibujos y las bloqueadas se conservan.")
+                .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar") { _, _ ->
+                    if (!listo() || firma != firmaPistas() || datosPendientes || originales != fotogramas) {
+                        aviso("La animación cambió. Vuelve a comprobar las capas vacías."); return@setPositiveButton
+                    }
+                    val anteriores = pistas.toList(); val activaAnterior = pistaActiva
+                    try {
+                        pistas.removeAll { it.getString("id") in quitar }
+                        pistaActiva = pistas.indexOfFirst { it.getString("id") == elegida }.takeIf { it >= 0 }
+                            ?: activaAnterior.coerceAtMost(pistas.lastIndex)
+                        aplicarPistas(fotogramas.map { normalizarPista(it) })
+                    } catch (_: Exception) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("No se pudieron eliminar las capas") }
+                    catch (_: OutOfMemoryError) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("Memoria insuficiente") }
+                }.show()
+        } catch (_: Exception) { aviso("No se pudieron comprobar las capas vacías") }
+        catch (_: OutOfMemoryError) { aviso("Memoria insuficiente") }
     }
 
     private fun menuCapas() {
@@ -4082,15 +4126,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 }
             }
         }
-        val renderVideo = try {
-            editor.crearRenderVideo()
-        } catch (_: OutOfMemoryError) {
-            terminar("Memoria insuficiente. Prueba 720p", null)
-            return
-        } catch (e: Exception) {
-            terminar(e.message ?: "No se pudo preparar el renderizador", null)
-            return
-        }
         try { Thread({
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -4117,7 +4152,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             catch (_: OutOfMemoryError) { terminar("Memoria insuficiente. Prueba 720p",null) }
             catch (e: Exception) { android.util.Log.e("BractVideo","Exportación",e); terminar("No se pudo exportar: "+(e.message ?: "error del codificador"),null) }
         },"Bract-ExportarMP4").start() } catch (_: Throwable) {
-            runCatching { renderVideo.close() }
             terminar("No se pudo iniciar la exportación",null)
         }
     }
@@ -4201,7 +4235,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                     vistasHD[cursor] = hd
                 } else {
                     val hd = capturarHD(cursor)
-                    if (vistas[cursor] == null) vistas[cursor] = reducirVista(hd, ladoVista)
+                    if (vistas[cursor] == null) vistas[cursor] = DatosLineaTiempo.reducirVista(hd, ladoVista)
                     programarCodificacion()
                 }
                 actualizarCelda(cursor)
