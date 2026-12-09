@@ -1602,6 +1602,26 @@ internal class Lienzo(
         canvas.restoreToCount(grupo); canvas.restoreToCount(estado)
     }
     /** Capa vinculada al esqueleto: el dibujo completo se deforma con los huesos. */
+    /** Guía de malla sobre el dibujo de las capas vinculadas al esqueleto. */
+    private fun dibujarGuiaMalla(canvas: Canvas) {
+        if (!panelHuesos.mallaVisible()) return
+        val densidad = resources.displayMetrics.density
+        for (capa in capas.capas) {
+            if (!capa.visible) continue
+            val movimiento = movimientosVisibles[capa.id] ?: continue
+            val pose = movimiento.malla ?: continue
+            val propio = capa.bitmapSiExiste?.takeIf { capa.trazos.isNotEmpty() && !it.isRecycled }
+            val b = propio ?: movimiento.fuente?.takeUnless { it.isRecycled } ?: continue
+            val limites = limiteRasterMovimiento(b)
+            val estado = canvas.save()
+            try {
+                val recorte = android.graphics.Path().apply { addRect(area, android.graphics.Path.Direction.CW); transform(matriz) }
+                canvas.clipPath(recorte)
+                val base = if (propio != null) capa.transformacion.matriz().takeUnless { it.isIdentity } else null
+                MotorDeformacion.dibujarGuia(canvas, area, pose, base, matriz, limites, densidad)
+            } finally { canvas.restoreToCount(estado) }
+        }
+    }
     private fun dibujarCapaMalla(canvas: Canvas, capa: CapaDibujo, malla: PoseMallaRig, bitmap: Bitmap?, propio: Boolean,
                                  filtro: Paint, alpha: Int, trazo: Trazo?) {
         val estado = canvas.save()
@@ -1773,6 +1793,7 @@ internal class Lienzo(
             if (!lineaTiempo.enReproduccion) {
                 dibujarCursorPincel(canvas)
                 simetria.dibujarMenu(canvas, resources.displayMetrics.density, width)
+                dibujarGuiaMalla(canvas)
                 panelHuesos.dibujar(canvas,matriz)
                 paletaFlotante.dibujar(canvas, width, height, resources.displayMetrics.density, colorPincel, grosor, opacidad)
             }
@@ -1822,6 +1843,7 @@ internal class Lienzo(
         if (!lineaTiempo.enReproduccion) {
             dibujarCursorPincel(canvas)
             simetria.dibujarMenu(canvas, resources.displayMetrics.density, width)
+            dibujarGuiaMalla(canvas)
             panelHuesos.dibujar(canvas,matriz)
             paletaFlotante.dibujar(canvas, width, height, resources.displayMetrics.density, colorPincel, grosor, opacidad)
         }

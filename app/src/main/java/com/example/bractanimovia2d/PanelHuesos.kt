@@ -12,6 +12,8 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
     private val motor get()=tiempo.motorHuesos
     private val ajuste by lazy { AjusteEsqueleto(motor,d) }
     private var mostrarMalla=true
+    /** La guía de malla se ve con el panel de huesos abierto (la dibuja el lienzo sobre la capa). */
+    fun mallaVisible():Boolean = abierto && mostrarMalla && !facial
     private val p=Paint(Paint.ANTI_ALIAS_FLAG)
     private val labels=arrayOf("●","＋","▶","⚙","◆","⋯","☺")
     private var facial=false
@@ -264,8 +266,6 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         if(lado()<15f*d) return
         if(abierto) {
             val n=tiempo.fotogramaObjetoActual()
-            // Guía de la malla bajo los huesos: muestra qué zona de la capa sigue al esqueleto.
-            if(mostrarMalla && !facial && !tiempo.enReproduccion) for(g in tiempo.mallasVisibles()) MotorDeformacion.dibujarGuia(c,g,m,d)
             p.strokeCap=Paint.Cap.ROUND
             for(h in motor.huesos.values) {
                 if(!visible(h) && !(facial && h.tipo==TipoHueso.CUERPO)) continue
@@ -340,7 +340,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
     private fun accionesMalla(): List<Pair<String,()->Unit>> {
         val lista=ArrayList<Pair<String,()->Unit>>()
         if(!tiempo.capaTieneMalla()) {
-            lista.add("Vincular capa al esqueleto (todo el cuerpo)" to { tiempo.vincularMalla(); Unit })
+            lista.add("Vincular capa al esqueleto (todo el cuerpo)" to { if(tiempo.vincularMalla()) mostrarMalla=true })
         } else {
             val nuevos=tiempo.huesosNuevosMalla()
             if(nuevos>0) lista.add("Añadir huesos nuevos a esta capa ($nuevos)" to { tiempo.actualizarMalla(); Unit })

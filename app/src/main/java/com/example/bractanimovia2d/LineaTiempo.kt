@@ -601,16 +601,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         cambioHuesos()
     }
     fun capaTieneMalla(): Boolean = idMovimiento()?.let { motorHuesos.vinculadoMalla(it) } == true
-    /** Mallas de las capas visibles vinculadas al esqueleto, en la pose del fotograma actual. */
-    fun mallasVisibles(): List<PoseMallaRig> {
-        val n=fotogramaObjetoActual()
-        return motorHuesos.deformacion.capas().mapNotNull { id ->
-            val pista=pistas.firstOrNull { it.optString("id")==id } ?: return@mapNotNull null
-            if(!pista.optBoolean("visible",true)) return@mapNotNull null
-            if(n < (movimientos[id]?.origen ?: 0)) return@mapNotNull null
-            motorHuesos.malla(id,n)
-        }
-    }
     fun capasConMalla(): Int = motorHuesos.deformacion.capas().count { id -> pistas.any { it.optString("id") == id } }
     fun huesosNuevosMalla(): Int = idMovimiento()?.let { motorHuesos.deformacion.nuevosDisponibles(motorHuesos,it).size } ?: 0
     /**

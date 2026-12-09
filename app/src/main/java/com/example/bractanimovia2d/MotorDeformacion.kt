@@ -276,49 +276,37 @@ internal class MotorDeformacion {
             c.drawBitmapMesh(b, RESOLUCION, RESOLUCION, vertices(area, pose, base), 0, null, 0, p)
         }
 
-        private const val RESOLUCION_GUIA = 16
-        // Diferidas: solo se crean al dibujar la guía (no al cargar el motor ni en pruebas JVM).
+        // Diferida: solo se crea al dibujar la guía (no al cargar el motor ni en pruebas JVM).
         private val pinturaGuia by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
-        private val pinturaBorde by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
+        private var lineasGuia = FloatArray(0)
 
-        /** Zona del dibujo que cubre la malla: los huesos vinculados con un margen. */
-        fun zonaGuia(e: EnlaceRig): RectF {
-            val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
-            for (h in e.huesos) {
-                r.left = minOf(r.left, h.x, h.fx); r.top = minOf(r.top, h.y, h.fy)
-                r.right = maxOf(r.right, h.x, h.fx); r.bottom = maxOf(r.bottom, h.y, h.fy)
-            }
-            val margen = maxOf(r.width(), r.height())*0.18f + 12f
-            r.inset(-margen, -margen)
-            return r
-        }
-
-        /** Guía de edición: la cuadrícula deformada sobre la capa. Nunca entra en el dibujo ni en el MP4. */
-        fun dibujarGuia(c: Canvas, pose: PoseMallaRig, vista: Matrix, densidad: Float) {
-            val n = RESOLUCION_GUIA
-            val area = zonaGuia(pose.enlace)
-            val v = vertices(area, pose, null, n)
+        /**
+         * Guía de edición: la misma malla que deforma la capa, dibujada solo donde hay dibujo
+         * (limites, en coordenadas del lienzo). Reutiliza los pesos en caché del dibujo deformado.
+         * Nunca entra en el dibujo ni en el MP4.
+         */
+        fun dibujarGuia(c: Canvas, area: RectF, pose: PoseMallaRig, base: Matrix?, vista: Matrix, limites: RectF, densidad: Float) {
+            val n = RESOLUCION
+            val v = vertices(area, pose, base, n)
             vista.mapPoints(v)
-            val lineas = FloatArray(2*n*(n+1)*4)
+            val necesario = 2*n*(n+1)*4
+            if (lineasGuia.size < necesario) lineasGuia = FloatArray(necesario)
+            val l = lineasGuia
             var k = 0
+            val dx = area.width()/n; val dy = area.height()/n
+            fun segmento(a: Int, b: Int, cx: Float, cy: Float) {
+                if (!limites.contains(cx, cy)) return
+                l[k++]=v[a]; l[k++]=v[a+1]; l[k++]=v[b]; l[k++]=v[b+1]
+            }
             for (j in 0..n) for (i in 0..n) {
                 val a = (j*(n+1)+i)*2
-                if (i < n) { val b = a+2; lineas[k++]=v[a]; lineas[k++]=v[a+1]; lineas[k++]=v[b]; lineas[k++]=v[b+1] }
-                if (j < n) { val b = a+(n+1)*2; lineas[k++]=v[a]; lineas[k++]=v[a+1]; lineas[k++]=v[b]; lineas[k++]=v[b+1] }
+                val x = area.left+dx*i; val y = area.top+dy*j
+                if (i < n) segmento(a, a+2, x+dx/2f, y)
+                if (j < n) segmento(a, a+(n+1)*2, x, y+dy/2f)
             }
-            pinturaGuia.color = 0x8055DCCB.toInt(); pinturaGuia.strokeWidth = densidad
-            c.drawLines(lineas, 0, k, pinturaGuia)
-            // Contorno más visible para distinguir la zona vinculada.
-            pinturaBorde.color = 0xD055DCCB.toInt(); pinturaBorde.strokeWidth = 1.6f*densidad
-            val borde = FloatArray(n*4*4); var q = 0
-            fun segmento(a: Int, b: Int) { borde[q++]=v[a*2]; borde[q++]=v[a*2+1]; borde[q++]=v[b*2]; borde[q++]=v[b*2+1] }
-            for (i in 0 until n) {
-                segmento(i, i+1)
-                segmento(n*(n+1)+i, n*(n+1)+i+1)
-                segmento(i*(n+1), (i+1)*(n+1))
-                segmento(i*(n+1)+n, (i+1)*(n+1)+n)
-            }
-            c.drawLines(borde, 0, q, pinturaBorde)
+            if (k == 0) return
+            pinturaGuia.color = 0xB055DCCB.toInt(); pinturaGuia.strokeWidth = 1.3f*densidad.coerceAtMost(2f)
+            c.drawLines(l, 0, k, pinturaGuia)
         }
 
         /** Lleva un punto del dibujo vinculado a su posición en la pose. */
