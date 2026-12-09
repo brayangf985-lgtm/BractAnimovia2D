@@ -9,9 +9,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
-/** Hueso que influye en una capa: segmento y matriz inversa capturados al vincular. */
+/** Hueso que influye en una capa: segmento, padre y matriz inversa capturados al vincular. */
 internal data class InfluenciaRig(val id: String, val x: Float, val y: Float, val fx: Float, val fy: Float,
-                                  val inversa: AfinHueso)
+                                  val inversa: AfinHueso, val padre: String? = null)
 
 /** Vínculo de una capa con el esqueleto. [fotograma] es la pose en la que se capturó el dibujo. */
 internal data class EnlaceRig(val huesos: List<InfluenciaRig>, val fotograma: Int)
@@ -33,6 +33,7 @@ internal class MotorDeformacion {
     private val enlaces = LinkedHashMap<String, EnlaceRig>()
 
     fun contiene(capa: String) = capa in enlaces
+    fun afecta(id: String) = enlaces.values.any { e -> e.huesos.any { it.id == id } }
     fun capas(): Set<String> = enlaces.keys.toSet()
     fun vacio() = enlaces.isEmpty()
     fun ids(capa: String): List<String> = enlaces[capa]?.huesos?.map { it.id } ?: emptyList()
@@ -45,7 +46,7 @@ internal class MotorDeformacion {
         if (h.tipo != TipoHueso.CUERPO) return null
         val m = motor.matriz(id, n)
         val inv = invertir(m) ?: return null
-        return InfluenciaRig(id, m.x(h.x,h.y), m.y(h.x,h.y), m.x(h.finX,h.finY), m.y(h.finX,h.finY), inv)
+        return InfluenciaRig(id, m.x(h.x,h.y), m.y(h.x,h.y), m.x(h.finX,h.finY), m.y(h.finX,h.finY), inv, h.padre)
     }
 
     /** Vincula la capa con todos los huesos corporales en la pose del fotograma [n]. */
@@ -103,7 +104,7 @@ internal class MotorDeformacion {
 
     fun json(): JSONArray = JSONArray().apply {
         for ((capa, e) in enlaces) put(JSONObject().put("c", capa).put("n", e.fotograma).put("h", JSONArray().apply {
-            for (h in e.huesos) put(JSONObject().put("id", h.id).put("v", JSONArray().apply {
+            for (h in e.huesos) put(JSONObject().put("id", h.id).put("p", h.padre ?: "").put("v", JSONArray().apply {
                 for (v in floatArrayOf(h.x,h.y,h.fx,h.fy,h.inversa.a,h.inversa.b,h.inversa.c,h.inversa.d,h.inversa.tx,h.inversa.ty))
                     put(v.toDouble())
             }))
@@ -125,7 +126,9 @@ internal class MotorDeformacion {
                 if (motor.huesos[id]?.tipo != TipoHueso.CUERPO || v.length() != 10) continue
                 val f = FloatArray(10) { v.optDouble(it).toFloat() }
                 if (f.any { !it.isFinite() }) continue
-                lista.add(InfluenciaRig(id, f[0], f[1], f[2], f[3], AfinHueso(f[4], f[5], f[6], f[7], f[8], f[9])))
+                // Proyectos anteriores no guardaban el padre: se toma del esqueleto.
+                val padre = h.optString("p").takeIf { it.isNotBlank() } ?: motor.huesos[id]?.padre
+                lista.add(InfluenciaRig(id, f[0], f[1], f[2], f[3], AfinHueso(f[4], f[5], f[6], f[7], f[8], f[9]), padre))
             }
             // Si un hueso ya no existe, la capa conserva el resto de influencias.
             if (capa.isNotBlank() && lista.isNotEmpty()) enlaces[capa] = EnlaceRig(lista, o.optInt("n", 0).coerceAtLeast(0))
@@ -147,29 +150,48 @@ internal class MotorDeformacion {
             val dx = bx-ax; val dy = by-ay
             val t = (((x-ax)*dx + (y-ay)*dy) / (dx*dx + dy*dy).coerceAtLeast(1f)).coerceIn(0f, 1f)
             val a = x-ax-t*dx; val b = y-ay-t*dy
-            return a*a + b*b
+            return kotlin.math.sqrt(a*a + b*b)
         }
 
-        /** Pesos suaves por cercanía al segmento de cada hueso; se conservan los más fuertes. */
-        private fun pesos(x: Float, y: Float, segmentos: FloatArray, indices: IntArray, valores: FloatArray): Int {
+        /** Índice del padre de cada influencia dentro del vínculo (-1 si no está). */
+        private fun padres(e: EnlaceRig): IntArray {
+            val indice = HashMap<String, Int>()
+            for ((j, h) in e.huesos.withIndex()) indice[h.id] = j
+            return IntArray(e.huesos.size) { j -> e.huesos[j].padre?.let { indice[it] } ?: -1 }
+        }
+
+        /** Dos huesos se mezclan solo si están unidos: padre, hijo o hermanos de la misma articulación. */
+        private fun conectados(i: Int, j: Int, padre: IntArray): Boolean =
+            padre[i] == j || padre[j] == i || (padre[i] >= 0 && padre[i] == padre[j])
+
+        /**
+         * Cada punto sigue a su hueso más cercano. Cerca de una articulación se mezcla
+         * suavemente con los huesos conectados; nunca con huesos separados (brazo y torso).
+         */
+        private fun pesos(x: Float, y: Float, segmentos: FloatArray, padre: IntArray, indices: IntArray, valores: FloatArray): Int {
             val cuenta = segmentos.size / 4
-            var menor = Float.POSITIVE_INFINITY
-            for (j in 0 until cuenta) {
-                val k = j*4
-                menor = minOf(menor, distancia(x, y, segmentos[k], segmentos[k+1], segmentos[k+2], segmentos[k+3]))
-            }
-            val radio = maxOf(1f, menor*4f + 1f)
-            var usados = 0
+            if (cuenta == 0) return 0
+            var cercano = -1; var menor = Float.POSITIVE_INFINITY
             for (j in 0 until cuenta) {
                 val k = j*4
                 val d = distancia(x, y, segmentos[k], segmentos[k+1], segmentos[k+2], segmentos[k+3])
-                val peso = (1f - (d-menor)/radio).coerceIn(0f, 1f)
-                if (peso <= 0f) continue
-                val w = peso*peso / (d + 1f)
-                if (!w.isFinite() || w <= 0f) continue
-                // Inserción ordenada: solo las influencias más fuertes.
+                if (d < menor) { menor = d; cercano = j }
+            }
+            val k0 = cercano*4
+            val largo = kotlin.math.hypot(segmentos[k0+2]-segmentos[k0], segmentos[k0+3]-segmentos[k0+1])
+            val ancho = maxOf(6f, largo*0.35f)
+            indices[0] = cercano; valores[0] = 1f
+            var usados = 1
+            for (j in 0 until cuenta) {
+                if (j == cercano || !conectados(cercano, j, padre)) continue
+                val k = j*4
+                val d = distancia(x, y, segmentos[k], segmentos[k+1], segmentos[k+2], segmentos[k+3])
+                val t = (1f - (d-menor)/ancho).coerceIn(0f, 1f)
+                val w = t*t
+                if (w <= 0.001f) continue
+                // Conservar solo las influencias más fuertes.
                 var pos = usados
-                while (pos > 0 && valores[pos-1] < w) pos--
+                while (pos > 1 && valores[pos-1] < w) pos--
                 if (pos >= MAX_INFLUENCIAS) continue
                 val fin = minOf(usados, MAX_INFLUENCIAS-1)
                 for (q in fin downTo pos+1) { valores[q] = valores[q-1]; indices[q] = indices[q-1] }
@@ -178,7 +200,6 @@ internal class MotorDeformacion {
             }
             var suma = 0f
             for (q in 0 until usados) suma += valores[q]
-            if (suma <= 0f || !suma.isFinite()) return 0
             for (q in 0 until usados) valores[q] /= suma
             return usados
         }
@@ -191,16 +212,16 @@ internal class MotorDeformacion {
 
         /** Pesos de la malla en caché: dependen solo del vínculo y de la cuadrícula, no de la pose. */
         private class MallaPesos(val base: FloatArray, val indices: IntArray, val valores: FloatArray, val cuenta: ByteArray)
-        private data class ClaveMalla(val enlace: EnlaceRig, val area: List<Float>, val base: List<Float>)
+        private data class ClaveMalla(val enlace: EnlaceRig, val area: List<Float>, val base: List<Float>, val resolucion: Int)
         private val cacheMallas = object : LinkedHashMap<ClaveMalla, MallaPesos>(8, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ClaveMalla, MallaPesos>?) = size > 6
         }
 
-        private fun malla(e: EnlaceRig, area: RectF, base: Matrix?): MallaPesos {
+        private fun malla(e: EnlaceRig, area: RectF, base: Matrix?, resolucion: Int): MallaPesos {
             val valoresBase = FloatArray(9).also { (base ?: Matrix()).getValues(it) }
-            val clave = ClaveMalla(e, listOf(area.left, area.top, area.right, area.bottom), valoresBase.toList())
+            val clave = ClaveMalla(e, listOf(area.left, area.top, area.right, area.bottom), valoresBase.toList(), resolucion)
             synchronized(cacheMallas) { cacheMallas[clave]?.let { return it } }
-            val nx = RESOLUCION; val ny = RESOLUCION
+            val nx = resolucion; val ny = resolucion
             val puntos = FloatArray((nx+1)*(ny+1)*2)
             var k = 0
             for (j in 0..ny) for (i in 0..nx) {
@@ -213,9 +234,10 @@ internal class MotorDeformacion {
             val valores = FloatArray(total*MAX_INFLUENCIAS)
             val cuenta = ByteArray(total)
             val seg = segmentosVinculo(e)
+            val padre = padres(e)
             val ti = IntArray(MAX_INFLUENCIAS); val tv = FloatArray(MAX_INFLUENCIAS)
             for (v in 0 until total) {
-                val c = pesos(puntos[v*2], puntos[v*2+1], seg, ti, tv)
+                val c = pesos(puntos[v*2], puntos[v*2+1], seg, padre, ti, tv)
                 cuenta[v] = c.toByte()
                 for (q in 0 until c) { indices[v*MAX_INFLUENCIAS+q] = ti[q]; valores[v*MAX_INFLUENCIAS+q] = tv[q] }
             }
@@ -224,8 +246,8 @@ internal class MotorDeformacion {
             return resultado
         }
 
-        private fun vertices(area: RectF, pose: PoseMallaRig, base: Matrix?): FloatArray {
-            val m = malla(pose.enlace, area, base)
+        private fun vertices(area: RectF, pose: PoseMallaRig, base: Matrix?, resolucion: Int = RESOLUCION): FloatArray {
+            val m = malla(pose.enlace, area, base, resolucion)
             val v = m.base.copyOf()
             for (i in 0 until v.size/2) {
                 val c = m.cuenta[i].toInt()
@@ -254,12 +276,57 @@ internal class MotorDeformacion {
             c.drawBitmapMesh(b, RESOLUCION, RESOLUCION, vertices(area, pose, base), 0, null, 0, p)
         }
 
+        private const val RESOLUCION_GUIA = 16
+        // Diferidas: solo se crean al dibujar la guía (no al cargar el motor ni en pruebas JVM).
+        private val pinturaGuia by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
+        private val pinturaBorde by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
+
+        /** Zona del dibujo que cubre la malla: los huesos vinculados con un margen. */
+        fun zonaGuia(e: EnlaceRig): RectF {
+            val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+            for (h in e.huesos) {
+                r.left = minOf(r.left, h.x, h.fx); r.top = minOf(r.top, h.y, h.fy)
+                r.right = maxOf(r.right, h.x, h.fx); r.bottom = maxOf(r.bottom, h.y, h.fy)
+            }
+            val margen = maxOf(r.width(), r.height())*0.18f + 12f
+            r.inset(-margen, -margen)
+            return r
+        }
+
+        /** Guía de edición: la cuadrícula deformada sobre la capa. Nunca entra en el dibujo ni en el MP4. */
+        fun dibujarGuia(c: Canvas, pose: PoseMallaRig, vista: Matrix, densidad: Float) {
+            val n = RESOLUCION_GUIA
+            val area = zonaGuia(pose.enlace)
+            val v = vertices(area, pose, null, n)
+            vista.mapPoints(v)
+            val lineas = FloatArray(2*n*(n+1)*4)
+            var k = 0
+            for (j in 0..n) for (i in 0..n) {
+                val a = (j*(n+1)+i)*2
+                if (i < n) { val b = a+2; lineas[k++]=v[a]; lineas[k++]=v[a+1]; lineas[k++]=v[b]; lineas[k++]=v[b+1] }
+                if (j < n) { val b = a+(n+1)*2; lineas[k++]=v[a]; lineas[k++]=v[a+1]; lineas[k++]=v[b]; lineas[k++]=v[b+1] }
+            }
+            pinturaGuia.color = 0x8055DCCB.toInt(); pinturaGuia.strokeWidth = densidad
+            c.drawLines(lineas, 0, k, pinturaGuia)
+            // Contorno más visible para distinguir la zona vinculada.
+            pinturaBorde.color = 0xD055DCCB.toInt(); pinturaBorde.strokeWidth = 1.6f*densidad
+            val borde = FloatArray(n*4*4); var q = 0
+            fun segmento(a: Int, b: Int) { borde[q++]=v[a*2]; borde[q++]=v[a*2+1]; borde[q++]=v[b*2]; borde[q++]=v[b*2+1] }
+            for (i in 0 until n) {
+                segmento(i, i+1)
+                segmento(n*(n+1)+i, n*(n+1)+i+1)
+                segmento(i*(n+1), (i+1)*(n+1))
+                segmento(i*(n+1)+n, (i+1)*(n+1)+n)
+            }
+            c.drawLines(borde, 0, q, pinturaBorde)
+        }
+
         /** Lleva un punto del dibujo vinculado a su posición en la pose. */
         fun deformar(pose: PoseMallaRig, x: Float, y: Float, salida: FloatArray) {
             salida[0] = x; salida[1] = y
             if (pose.identidad) return
             val ti = IntArray(MAX_INFLUENCIAS); val tv = FloatArray(MAX_INFLUENCIAS)
-            val c = pesos(x, y, segmentosVinculo(pose.enlace), ti, tv)
+            val c = pesos(x, y, segmentosVinculo(pose.enlace), padres(pose.enlace), ti, tv)
             if (c == 0) return
             var sx = 0f; var sy = 0f
             for (q in 0 until c) { val t = pose.matrices[ti[q]]; sx += t.x(x,y)*tv[q]; sy += t.y(x,y)*tv[q] }
@@ -280,7 +347,7 @@ internal class MotorDeformacion {
                 seg[j*4] = t.x(h.x,h.y); seg[j*4+1] = t.y(h.x,h.y); seg[j*4+2] = t.x(h.fx,h.fy); seg[j*4+3] = t.y(h.fx,h.fy)
             }
             val ti = IntArray(MAX_INFLUENCIAS); val tv = FloatArray(MAX_INFLUENCIAS)
-            val c = pesos(x, y, seg, ti, tv)
+            val c = pesos(x, y, seg, padres(pose.enlace), ti, tv)
             if (c == 0) return
             var sx = 0f; var sy = 0f; var suma = 0f
             for (q in 0 until c) {

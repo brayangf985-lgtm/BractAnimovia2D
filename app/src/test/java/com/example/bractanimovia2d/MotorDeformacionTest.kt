@@ -68,6 +68,43 @@ class MotorDeformacionTest {
     }
 
     @Test
+    fun huesosSeparadosNoSeFusionanAunqueEstenCerca() {
+        val m = MotorHuesos()
+        m.huesos["torso"] = HuesoBract("torso", TipoHueso.CUERPO, 100f, 100f, 100f, 300f)
+        m.huesos["brazo"] = HuesoBract("brazo", TipoHueso.CUERPO, 130f, 100f, 130f, 300f)
+        m.deformacion.vincular(m, "capa", 0)
+        m.seleccionado = "brazo"
+        m.guardar(5, EstadoHueso(x = 50f))
+        val pose = requireNotNull(m.deformacion.pose("capa", m, 5))
+        val salida = FloatArray(2)
+        // Punto del torso cercano al brazo: no debe moverse con el brazo.
+        MotorDeformacion.deformar(pose, 112f, 200f, salida)
+        assertEquals(112f, salida[0], 0.01f)
+        // Punto del brazo: se mueve completo con él.
+        MotorDeformacion.deformar(pose, 125f, 200f, salida)
+        assertEquals(175f, salida[0], 0.01f)
+    }
+
+    @Test
+    fun huesosConectadosSeMezclanEnLaArticulacion() {
+        val m = MotorHuesos()
+        m.huesos["muslo"] = HuesoBract("muslo", TipoHueso.CUERPO, 100f, 100f, 100f, 200f)
+        m.huesos["pierna"] = HuesoBract("pierna", TipoHueso.CUERPO, 100f, 200f, 100f, 300f, padre = "muslo")
+        m.deformacion.vincular(m, "capa", 0)
+        m.seleccionado = "pierna"
+        m.guardar(5, EstadoHueso(x = 20f))
+        val pose = requireNotNull(m.deformacion.pose("capa", m, 5))
+        val salida = FloatArray(2)
+        MotorDeformacion.deformar(pose, 100f, 200f, salida)
+        assertTrue(salida[0] > 101f && salida[0] < 119f)
+        // Lejos de la rodilla cada parte sigue a su hueso.
+        MotorDeformacion.deformar(pose, 100f, 120f, salida)
+        assertEquals(100f, salida[0], 0.01f)
+        MotorDeformacion.deformar(pose, 100f, 290f, salida)
+        assertEquals(120f, salida[0], 0.01f)
+    }
+
+    @Test
     fun insertarFotogramasMueveLaPoseDelVinculo() {
         val m = esqueleto()
         m.deformacion.vincular(m, "cuerpo", 3)
