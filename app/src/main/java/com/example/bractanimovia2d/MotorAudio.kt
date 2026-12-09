@@ -197,6 +197,11 @@ internal class MotorAudio(
     private fun aviso(t: String) = Toast.makeText(contexto, t, Toast.LENGTH_SHORT).show()
     val hayAudio get() = clipsAudio.isNotEmpty()
     // Audio independiente: los tiempos se guardan en milisegundos, no en dibujos.
+    // Pista = fila; clip = fragmento independiente. No se concatenan archivos.
+    private val maxClipsAudio = 120
+    private val pistaVoz = 0
+    private val pistasImportacion = 1..3
+    // Cuatro pistas simultáneas como máximo; los clips se reparten en ellas.
     private val maxPistasAudio = 4
     private val clipsAudio = ArrayList<ClipAudioBract>()
     private var botonAudio: Button? = null
@@ -695,13 +700,7 @@ internal class MotorAudio(
                 true
             }
         }
-        accion("Volumen") { conAudioSeleccionado { volumenAudio(it) } }
-        botonMuteAudio=accion("Mudo","Silenciar o activar sonido") { conAudioSeleccionado { cambiarClipAudio(it,it.copy(silenciado=!it.silenciado)) } }
-        botonDividirAudio=accion("Dividir","Dividir en el fotograma actual") { conAudioSeleccionado { dividirAudio(it) } }
-        accion("Cambiar","Reemplazar archivo de audio") { conAudioSeleccionado { importarAudio(it) } }
-        accion("Borrar","Eliminar clip de audio") { conAudioSeleccionado { quitarAudio(it) } }
-        contenedor.addView(fila,LinearLayout.LayoutParams(-1,dp(36)))
-        caja.addView(contenedor,LinearLayout.LayoutParams(-1,-2))
+        menu.show()
     }
     private fun ajustesAudio(clip: ClipAudioBract) {
         val caja=LinearLayout(contexto).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(20),dp(8),dp(20),dp(8)) }
@@ -1177,7 +1176,7 @@ internal class MotorAudio(
     }
     fun desconectar() {
         soltarAudio(); cancelarImportacionAudio(); cancelarOndasAudio(true); barrasAudio.clear(); panelAudio=null; botonAudio=null; botonGrabarVoz=null
-        listaAudioUI=null; barraAccionesAudio=null; nombreAudioUI=null; botonAgregarAudio=null; botonUndoAudio=null; botonMuteAudio=null; botonDividirAudio=null; accionesAudioUI.clear()
+        listaAudioUI=null; botonAgregarAudio=null; botonUndoAudio=null
     }
     fun limpiarProyecto() {
         cancelarImportacionAudio(); soltarAudio(); cancelarOndasAudio(true); clipsAudio.clear(); audioPlegado=false; audioSeleccionado=null; historialAudio.clear()
