@@ -465,6 +465,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             separacionFotogramaUI)
     }
     // Alturas compactas del panel de capas; se conserva cada control.
+    private val medidasUI = MedidasTiempoBract()
     private fun altoTarjetaCapaUI() = dp(medidasUI.altoCapa)
     private fun pasoTarjetaCapaUI() = altoTarjetaCapaUI() + dp(2)
     private val restaurarUICompacta = ArrayList<() -> Unit>()
@@ -4132,15 +4133,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 }
             }
         }
-        val renderVideo = try {
-            editor.crearRenderVideo(ordenCapas)
-        } catch (_: OutOfMemoryError) {
-            terminar("Memoria insuficiente. Prueba 720p", null)
-            return
-        } catch (e: Exception) {
-            terminar(e.message ?: "No se pudo preparar el renderizador", null)
-            return
-        }
         try { Thread({
             try {
                 val uri = renderVideo.use { render ->
@@ -4169,7 +4161,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             catch (_: OutOfMemoryError) { terminar("Memoria insuficiente. Prueba 720p",null) }
             catch (e: Exception) { android.util.Log.e("BractVideo","Exportación",e); terminar("No se pudo exportar: "+(e.message ?: "error del codificador"),null) }
         },"Bract-ExportarMP4").start() } catch (_: Throwable) {
-            runCatching { renderVideo.close() }
             terminar("No se pudo iniciar la exportación",null)
         }
     }

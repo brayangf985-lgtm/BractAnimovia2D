@@ -201,6 +201,8 @@ internal class MotorAudio(
     private val maxClipsAudio = 120
     private val pistaVoz = 0
     private val pistasImportacion = 1..3
+    // Cuatro pistas simultáneas como máximo; los clips se reparten en ellas.
+    private val maxPistasAudio = 4
     private val clipsAudio = ArrayList<ClipAudioBract>()
     private var botonAudio: Button? = null
     private var botonGrabarVoz: Button? = null
@@ -1193,7 +1195,6 @@ internal class MotorAudio(
     }
     fun desconectar() {
         soltarAudio(); cancelarImportacionAudio(); cancelarOndasAudio(true); barrasAudio.clear(); panelAudio=null; botonAudio=null; botonGrabarVoz=null
-        recorridoAudio=null; extraAudio=0; ultimoScroll=-1; ultimoIndice=-1
         listaAudioUI=null; botonAgregarAudio=null; botonUndoAudio=null
     }
     fun limpiarProyecto() {
