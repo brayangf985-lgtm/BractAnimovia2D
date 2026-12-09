@@ -7,6 +7,8 @@ import kotlin.math.*
 
 internal class MotorHuesos {
     val huesos = LinkedHashMap<String,HuesoBract>()
+    /** Capas completas deformadas por el esqueleto (malla); convive con el vínculo rígido. */
+    val deformacion = MotorDeformacion()
     var seleccionado: String? = null
     private var provisional: Pair<String,EstadoHueso>? = null
     private var nProvisional = -1
@@ -38,14 +40,13 @@ internal class MotorHuesos {
         }
         return clavesJerarquia(id).isNotEmpty() || huesos.values.any { it.claves.isNotEmpty() && depende(it) }
     }
-    fun afectaCapas(id: String): Boolean = huesos.values.any { h ->
-        if(h.capa==null) false else {
-            var p: String?=h.id
-            var afecta=false
-            while(p!=null) { if(p==id) { afecta=true; break }; p=huesos[p]?.padre }
-            afecta
-        }
+    private fun desciendeDe(hijo: String, id: String): Boolean {
+        var p: String?=hijo
+        while(p!=null) { if(p==id) return true; p=huesos[p]?.padre }
+        return false
     }
+    fun afectaCapas(id: String): Boolean = huesos.values.any { h -> h.capa!=null && desciendeDe(h.id,id) } ||
+        deformacion.idsInfluyentes().any { desciendeDe(it,id) }
     fun crear(tipo: TipoHueso,x: Float,y: Float,fx: Float,fy: Float): Boolean {
         if(huesos.size>=64 || hypot(fx-x,fy-y)<2f) return false
         val h=HuesoBract(UUID.randomUUID().toString(),tipo,x,y,fx,fy)
@@ -551,8 +552,14 @@ internal class MotorHuesos {
         val r=h.padre?.let { matriz(it,n).unir(local) } ?: local
         cache[id]=r; return r
     }
-    fun vinculado(capa: String) = huesos.values.any { it.capa==capa }
+    fun vinculado(capa: String) = huesos.values.any { it.capa==capa } || deformacion.contiene(capa)
+    fun vinculadoMalla(capa: String) = deformacion.contiene(capa)
+    fun malla(capa: String,n: Int): PoseMallaRig? = deformacion.pose(capa,this,n)
+    /** Claves de todos los huesos que mueven una capa con malla. */
+    fun clavesMalla(capa: String): Set<Int> = deformacion.ids(capa).flatMapTo(LinkedHashSet()) { clavesJerarquia(it) }
     fun pose(capa: String,n: Int,w: Int,h: Int): PoseClaveBract? {
+        // Una capa con malla no se transforma entera: la deformación va aparte.
+        if(deformacion.contiene(capa) && huesos.values.none { it.capa==capa }) return PoseClaveBract()
         val bone=huesos.values.firstOrNull { it.capa==capa } ?: return null
         val m=matriz(bone.id,n); val cx=w/2f; val cy=h/2f
         return PoseClaveBract(x=m.x(cx,cy)-cx,y=m.y(cx,cy)-cy,
@@ -564,6 +571,7 @@ internal class MotorHuesos {
             val copia=h.claves.toMap(); h.claves.clear()
             for((i,e) in copia) if(!eliminar || i!=n) h.claves[if(i>=n) i+(if(eliminar) -1 else 1) else i]=e
         }
+        deformacion.desplazar(n,eliminar)
         invalidar()
     }
     fun json()=JSONArray().apply { for(h in huesos.values) put(JSONObject()
@@ -573,7 +581,7 @@ internal class MotorHuesos {
             for((n,e) in h.claves) put(e.json().put("n",n))
         })) }
     fun cargar(a: JSONArray?, cantidad: Int) {
-        huesos.clear(); seleccionado=null; provisional=null; cadena=emptyMap()
+        huesos.clear(); seleccionado=null; provisional=null; cadena=emptyMap(); deformacion.limpiar()
         if(a!=null) for(i in 0 until minOf(a.length(),64)) {
             val o=a.optJSONObject(i) ?: continue
             val id=o.optString("id"); if(id.isBlank() || id in huesos) continue
