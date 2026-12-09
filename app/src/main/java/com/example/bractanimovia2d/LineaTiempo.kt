@@ -450,8 +450,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     val enReproduccion: Boolean get() = preparando || reproduciendo
 
     // Medidas visuales; no afectan las dimensiones del documento ni sus bitmaps.
-    private val anchoFotogramaUI = 58
-    private val altoFotogramaUI = 58
+    private val medidasUI = MedidasTiempoBract()
+    private val anchoFotogramaUI get() = medidasUI.anchoFotograma
+    private val altoFotogramaUI get() = medidasUI.altoFotograma
     private val separacionFotogramaUI = 3
     // El motor de audio recibe únicamente datos y operaciones del editor.
     private val motorAudio by lazy {
@@ -464,7 +465,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             separacionFotogramaUI)
     }
     // Alturas compactas del panel de capas; se conserva cada control.
-    private val medidasUI = MedidasTiempoBract()
     private fun altoTarjetaCapaUI() = dp(medidasUI.altoCapa)
     private fun pasoTarjetaCapaUI() = altoTarjetaCapaUI() + dp(2)
     private val restaurarUICompacta = ArrayList<() -> Unit>()
@@ -2191,7 +2191,10 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         crearCapa = control("+", "Nueva capa") { ejecutarCapa {
             if (formatoPistas) crearPistaCompleta()
             else editor.nuevaCapaDesdeTira()
-        } }
+        } }.apply { textSize = 18f }
+        eliminarCapa = control("−", "Eliminar capa seleccionada") {
+            ejecutarCapa { eliminarPistaCompleta(pistaActiva) }
+        }.apply { textSize = 18f }
         capaAnterior = control("↓", "Mover capa hacia el fondo") { ejecutarCapa { if (formatoPistas) moverPistaCompleta(pistaActiva, pistaActiva - 1) else editor.moverCapaDesdeTira(-1) } }
         capaSiguiente = control("↑", "Mover capa hacia el frente") { ejecutarCapa { if (formatoPistas) moverPistaCompleta(pistaActiva, pistaActiva + 1) else editor.moverCapaDesdeTira(1) } }
         ajustesCapas = control("⋯", "Ajustes de capas") { ejecutarCapa { menuCapas() } }
@@ -2219,6 +2222,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val habilitado = capasDisponibles()
         crearCapa?.isEnabled = habilitado && (!formatoPistas || pistas.size < CapasDibujo.LIMITE_CAPAS)
         ajustesCapas?.isEnabled = habilitado
+        val activa = datosCapas.indexOfFirst { it.activa }
+        capaAnterior?.isEnabled = habilitado && activa > 0
+        capaSiguiente?.isEnabled = habilitado && activa >= 0 && activa < datosCapas.lastIndex
         eliminarCapa?.isEnabled = habilitado && formatoPistas && pistas.size > 1 &&
                 pistas.getOrNull(pistaActiva)?.optBoolean("bloqueada", false) == false
         for (tarjeta in tarjetasCapas) tarjeta.isEnabled = habilitado
@@ -4126,12 +4132,23 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 }
             }
         }
+        val renderVideo = try {
+            editor.crearRenderVideo(ordenCapas)
+        } catch (_: OutOfMemoryError) {
+            terminar("Memoria insuficiente. Prueba 720p", null)
+            return
+        } catch (e: Exception) {
+            terminar(e.message ?: "No se pudo preparar el renderizador", null)
+            return
+        }
         try { Thread({
             try {
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                val uri = editor.crearRenderVideo(ordenCapas).use { render ->
-                    check(android.os.Build.VERSION.SDK_INT >= 29) { "Exportar a galería requiere Android 10 o posterior" }
-                    CodificadorVideoBract.exportar(app,nombre,w,h,fpsSalida,total,cancelado,
+                val uri = renderVideo.use { render ->
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    if (android.os.Build.VERSION.SDK_INT < 29) {
+                        throw IllegalStateException("Exportar a galería requiere Android 10 o posterior")
+                    }
+                    CodificadorVideoBract.exportar(app,nombre,w,h,fpsSalida,total,cancelado, audio=clipsExportacion,
                         pintar={ i,b ->
                             val n=(i.toLong()*fpsOrigen/fpsSalida).toInt().coerceIn(0,datos.lastIndex)
                             val tiempo=n.toFloat()
@@ -4152,6 +4169,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             catch (_: OutOfMemoryError) { terminar("Memoria insuficiente. Prueba 720p",null) }
             catch (e: Exception) { android.util.Log.e("BractVideo","Exportación",e); terminar("No se pudo exportar: "+(e.message ?: "error del codificador"),null) }
         },"Bract-ExportarMP4").start() } catch (_: Throwable) {
+            runCatching { renderVideo.close() }
             terminar("No se pudo iniciar la exportación",null)
         }
     }
@@ -4402,7 +4420,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         vistaPendiente = true
         panelCapas = null; ventanaTiempo = null; capasDesplegadas = false
         tiraCapas = null; scrollCapas = null; etiquetaCapas = null
-        eliminarCapa = null; crearCapa = null; ajustesCapas = null
+        eliminarCapa = null; capaAnterior = null; capaSiguiente = null; crearCapa = null; ajustesCapas = null
         tarjetasCapas.clear(); imagenesCapas.clear(); nombresCapas.clear()
         ojosCapas.clear(); candadosCapas.clear(); opacidadesCapas.clear(); porcentajesCapas.clear(); ajustandoOpacidad = false; botonesCebolla.clear()
         datosCapas = emptyList(); capasFotograma = -1
@@ -4664,6 +4682,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         })
     }
     fun cargar(datos: JSONArray) {
+        ultimoVideoExportado = null
         descartarEscenasPreparadas()
         motorAudio.limpiarProyecto()
         historialOrdenCapas.limpiar()
