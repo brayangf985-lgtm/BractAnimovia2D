@@ -201,8 +201,6 @@ internal class MotorAudio(
     private val maxClipsAudio = 120
     private val pistaVoz = 0
     private val pistasImportacion = 1..3
-    // Cuatro pistas simultáneas como máximo; los clips se reparten en ellas.
-    private val maxPistasAudio = 4
     private val clipsAudio = ArrayList<ClipAudioBract>()
     private var botonAudio: Button? = null
     private var botonGrabarVoz: Button? = null
@@ -412,7 +410,7 @@ internal class MotorAudio(
             setTextColor(if(clipsAudio.isEmpty()) blanco else Color.parseColor("#72D1D1"))
             isEnabled=editable
         }
-        botonGrabarVoz?.isEnabled = editable && clipsAudio.size < maxPistasAudio
+        botonGrabarVoz?.isEnabled = editable && clipsAudio.size < maxClipsAudio
         botonAgregarAudio?.apply {
             visibility=View.GONE
             isEnabled=editable
@@ -610,6 +608,12 @@ internal class MotorAudio(
         }
         opcion("♫   Importar audio", "Elige música, voces o efectos de tu teléfono", Color.parseColor("#315D61"), disponible) { importarAudio() }
         opcion("●   Grabar mi voz", "La voz se añade al fotograma actual al detener la grabación", Color.parseColor("#783D45"), disponible) { solicitarMicrofono() }
+        val seleccionado=audioSeleccionado?.let { clipPorArchivo(it) }
+        if(seleccionado!=null) {
+            opcion("Editar clip seleccionado", seleccionado.nombre, acero,true) {
+                mostrarAccionesClip(seleccionado)
+            }
+        }
         if(clipsAudio.isNotEmpty()) {
             opcion(if(audioPlegado) "⌃   Mostrar pistas" else "⌄   Ocultar pistas",
                 "No cambia la reproducción ni elimina sonidos", acero,true) {
@@ -1097,7 +1101,7 @@ internal class MotorAudio(
     }
 
     private fun grabarVoz() {
-        if (!listo() || importandoAudio || !montado() || clipsAudio.size >= maxPistasAudio) return
+        if (!listo() || importandoAudio || !montado() || clipsAudio.size >= maxClipsAudio) return
         val actividad = actividadParaGrabacion() ?: return
         cancelarOndasAudio()
         soltarAudio()
@@ -1108,18 +1112,31 @@ internal class MotorAudio(
             crearArchivo = { archivoAudio(nuevoIdAudio()) },
             guardarToma = { archivo, duracion ->
                 if (!montado() || !lienzo.isAttachedToWindow ||
-                    (tomaAnterior == null && clipsAudio.size >= maxPistasAudio)
+                    (tomaAnterior == null && clipsAudio.size >= maxClipsAudio)
                 ) {
                     false
                 } else {
                     audioPlegado = false
-                    val nombre = tomaAnterior?.nombre ?: "Voz " +
-                        java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()) + ".m4a"
-                    val clip = ClipAudioBract(archivo.name, nombre, duracion, inicio = inicioClip)
-                    cambiarClipAudio(tomaAnterior, clip)
-                    val incorporado = clipsAudio.any { it === clip }
-                    if (incorporado) tomaAnterior = clip
-                    incorporado
+                    val anterior = tomaAnterior
+                    // Una toma repetida reemplaza a la anterior en su misma pista y posición.
+                    val clip = if (anterior != null) {
+                        anterior.copy(archivo = archivo.name, duracion = duracion, entrada = 0, salida = duracion, id = archivo.name)
+                    } else {
+                        val nombre = "Voz " +
+                            java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()) + ".m4a"
+                        colocarNuevoAudio(ClipAudioBract(archivo.name, nombre, duracion, inicio = inicioClip), true)
+                    }
+                    if (clip == null) {
+                        false
+                    } else {
+                        cambiarClipAudio(anterior, clip)
+                        val incorporado = clipsAudio.any { it === clip }
+                        if (incorporado) {
+                            if (anterior == null) avisarPosicion(clip, inicioClip, "Voz añadida")
+                            tomaAnterior = clip
+                        }
+                        incorporado
+                    }
                 }
             },
             alCerrar = {
@@ -1176,6 +1193,7 @@ internal class MotorAudio(
     }
     fun desconectar() {
         soltarAudio(); cancelarImportacionAudio(); cancelarOndasAudio(true); barrasAudio.clear(); panelAudio=null; botonAudio=null; botonGrabarVoz=null
+        recorridoAudio=null; extraAudio=0; ultimoScroll=-1; ultimoIndice=-1
         listaAudioUI=null; botonAgregarAudio=null; botonUndoAudio=null
     }
     fun limpiarProyecto() {
