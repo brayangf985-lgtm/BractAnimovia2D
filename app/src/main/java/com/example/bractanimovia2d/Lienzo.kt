@@ -487,6 +487,7 @@ internal class Lienzo(
     }
 
     private fun prepararSeleccionMovimiento(): Boolean {
+        if(movimientosVisibles.mallaRig(capas.activa.id)!=null) { aviso("Desvincula la malla para editar regiones"); return false }
         val p = movimientosVisibles[capas.activa.id]?.pose
         if (p != null && p != PoseClaveBract()) { aviso("Para transformar regiones, usa una pose neutra; el pincel sí funciona en poses animadas"); return false }
         return prepararDibujoMovimiento()
@@ -1350,38 +1351,28 @@ internal class Lienzo(
         return capas.activa === elegida
     }
 
-    override fun aplicarOrdenCapas(estado: EstadoOrdenCapas): Boolean {
-        if (!listoParaCapas() || !capas.aplicarOrden(estado)) return false
-        vistaOpacidadCapa = null
-        vistaFotograma = null
-        modificado = true
-        invalidate()
-        return true
-    }
-
-    override fun vistasCapas(): List<VistaCapaBract> = capas.capas.map(::vistaCapa)
-    override fun miniaturaCapaActual(posicion: Int): Bitmap? = capas.capas.getOrNull(posicion)?.let { vistaCapa(it).imagen }
-
-    private fun vistaCapa(capa: CapaDibujo): VistaCapaBract {
+    override fun vistasCapas(): List<VistaCapaBract> {
         val escala = minOf(1f, 96f / maxOf(ancho, alto))
         val w = maxOf(1, (ancho * escala).roundToInt())
         val h = maxOf(1, (alto * escala).roundToInt())
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val imagen = try {
-            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val c = Canvas(b)
-            c.scale(w.toFloat() / ancho, h.toFloat() / alto)
-            val movimiento = movimientosVisibles[capa.id]
-            if (movimiento != null) dibujarCapaAnimada(c, capa, movimiento, p, capa.opacidad)
-            else {
-                c.concat(capa.transformacion.matriz())
-                c.clipRect(area)
-                p.alpha = (capa.opacidad * 255f / 100f).roundToInt().coerceIn(0, 255)
-                capa.bitmapSiExiste?.let { c.drawBitmap(it, null, area, p) }
-            }
-            b
-        } catch (_: OutOfMemoryError) { null }
-        return VistaCapaBract(capa.id, capa.nombre, imagen, capa === capas.activa, capa.visible, capa.bloqueada, capa.opacidad)
+        return capas.capas.map { capa ->
+            val imagen = try {
+                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                c.scale(w.toFloat() / ancho, h.toFloat() / alto)
+                val movimiento = movimientosVisibles[capa.id]
+                if(movimiento!=null) dibujarCapaAnimada(c,capa,movimiento,p,capa.opacidad,malla=movimientosVisibles.mallaRig(capa.id))
+                else {
+                    c.concat(capa.transformacion.matriz())
+                    c.clipRect(area)
+                    p.alpha = (capa.opacidad * 255f / 100f).roundToInt().coerceIn(0, 255)
+                    capa.bitmapSiExiste?.let { c.drawBitmap(it, null, area, p) }
+                }
+                b
+            } catch (_: OutOfMemoryError) { null }
+            VistaCapaBract(capa.nombre, imagen, capa === capas.activa, capa.visible, capa.bloqueada, capa.opacidad)
+        }
     }
 
     private fun listoParaCapas(): Boolean {
@@ -1434,8 +1425,17 @@ internal class Lienzo(
     override fun reordenarCapaDesdeTira(origen: Int, destino: Int) {
         if (origen !in capas.capas.indices || destino !in capas.capas.indices || origen == destino) return
         if (!listoParaCapas()) return
-        val estado = EstadoOrdenCapas(capas.capas.map(CapaDibujo::id), capas.activa.id).mover(origen, destino) ?: return
-        if (capas.aplicarOrden(estado)) {
+        val elegida = capas.capas[origen]
+        capas.seleccionar(elegida)
+        val direccion = if (destino > origen) 1 else -1
+        try {
+            for (paso in 0 until kotlin.math.abs(destino - origen)) {
+                val antes = capas.capas.indexOf(elegida)
+                capas.mover(direccion)
+                if (capas.capas.indexOf(elegida) == antes) break
+            }
+        } catch (_: Exception) { aviso("No se pudo mover la capa") }
+        finally {
             notificarEdicion()
             invalidate()
         }
@@ -1546,34 +1546,37 @@ internal class Lienzo(
     private var posesPlay: Map<String, PoseClaveBract> = emptyMap()
     override fun matrizCapaPlay(datos: JSONObject?): Matrix = TransformacionCapa(ancho,alto).apply { cargar(datos) }.matriz()
     override fun mostrarEscenaPlay(capas: List<CapaPlayBract>?, poses: Map<String, PoseClaveBract>) {
-        if (escenaPlay === capas && posesPlay == poses) return
+        if (escenaPlay === capas && posesPlay.mismaPoseRig(poses)) return
         escenaPlay = capas; posesPlay = if (capas == null) emptyMap() else poses
         invalidate()
     }
     private fun dibujarEscenaPlay(canvas: Canvas, escena: List<CapaPlayBract>) {
         canvas.drawRect(area,pinturaFondo)
-        val n = lineaTiempo.fotogramaObjetoVisible(true)
-        val tiempo = lineaTiempo.tiempoObjetoVisible(true)
         for (capa in escena) {
-            val imagen = capa.imagen
+            val imagen = capa.imagen ?: continue
+            if (imagen.isRecycled) continue
             val pose = posesPlay[capa.id]
             val alpha = (capa.opacidad * (pose?.opacidad ?: 100) * 255f / 10000f).roundToInt().coerceIn(0,255)
-            if (imagen != null && !imagen.isRecycled && alpha > 0) {
-                val estado = canvas.save()
-                if (pose != null) canvas.concat(matrizMovimiento(pose))
-                capa.matrizBase?.let { canvas.concat(it) }
-                canvas.clipRect(area)
-                filtro.alpha = alpha
-                canvas.drawBitmap(imagen, null, area, filtro)
-                canvas.restoreToCount(estado)
+            if (alpha == 0) continue
+            val estado = canvas.save()
+            val malla=posesPlay.mallaRig(capa.id)
+            if(malla!=null) {
+                canvas.clipRect(area); filtro.alpha=alpha
+                MotorDeformacion.dibujar(canvas,imagen,area,filtro,malla,capa.matrizBase)
+                canvas.restoreToCount(estado); continue
             }
-            dibujarTramosObjeto(canvas, n, tiempo, capa.id)
+            if (pose != null) canvas.concat(matrizMovimiento(pose))
+            capa.matrizBase?.let { canvas.concat(it) }
+            canvas.clipRect(area)
+            filtro.alpha = alpha
+            canvas.drawBitmap(imagen,null,area,filtro)
+            canvas.restoreToCount(estado)
         }
         filtro.alpha = 255
     }
     private var movimientosVisibles: Map<String, MovimientoCapaBract> = emptyMap()
     override fun mostrarMovimientos(movimientos: Map<String, MovimientoCapaBract>) {
-        if (movimientosVisibles == movimientos) return
+        if (movimientosVisibles.mismaPoseRig(movimientos)) return
         movimientosVisibles = movimientos
         invalidate()
     }
@@ -1583,14 +1586,17 @@ internal class Lienzo(
         postTranslate(p.x,p.y)
     }
     private fun dibujarCapaAnimada(canvas: Canvas, capa: CapaDibujo, movimiento: MovimientoCapaBract,
-                                   filtro: Paint, opacidadCapa: Int, trazo: Trazo? = null) {
+                                   filtro: Paint, opacidadCapa: Int, trazo: Trazo? = null, malla:PoseMallaRig?=null) {
         val propio = capa.bitmapSiExiste?.takeIf { capa.trazos.isNotEmpty() && !it.isRecycled }
         val bitmap = if (capa.trazos.isNotEmpty()) propio else movimiento.fuente?.takeUnless { it.isRecycled }
         val alpha = (opacidadCapa * movimiento.pose.opacidad * 255f / 10000f).roundToInt().coerceIn(0,255)
         if (alpha==0) return
-        val malla = movimiento.malla
-        if (malla != null) { dibujarCapaMalla(canvas,capa,malla,bitmap,propio != null,filtro,alpha,trazo); return }
         val estado=canvas.save()
+        if(malla!=null) {
+            canvas.clipRect(area); filtro.alpha=alpha
+            bitmap?.let { MotorDeformacion.dibujar(canvas,it,area,filtro,malla,if(propio!=null) capa.transformacion.matriz() else null) }
+            filtro.alpha=255; canvas.restoreToCount(estado); return
+        }
         canvas.concat(matrizMovimiento(movimiento.pose))
         if (propio != null) canvas.concat(capa.transformacion.matriz())
         canvas.clipRect(area)
@@ -1601,51 +1607,18 @@ internal class Lienzo(
         trazo?.let { pintar(canvas,it) }
         canvas.restoreToCount(grupo); canvas.restoreToCount(estado)
     }
-    /** Capa vinculada al esqueleto: el dibujo completo se deforma con los huesos. */
-    private fun dibujarCapaMalla(canvas: Canvas, capa: CapaDibujo, malla: PoseMallaRig, bitmap: Bitmap?, propio: Boolean,
-                                 filtro: Paint, alpha: Int, trazo: Trazo?) {
-        val estado = canvas.save()
-        canvas.clipRect(area)
-        val grupo = if (trazo != null && (trazo.borrar || alpha < 255)) canvas.saveLayerAlpha(area,alpha) else canvas.save()
-        filtro.alpha = if (trazo != null) 255 else alpha
-        val base = if (propio) capa.transformacion.matriz().takeUnless { it.isIdentity } else null
-        bitmap?.let { MotorDeformacion.dibujar(canvas,it,area,filtro,malla,base) }
-        filtro.alpha = 255
-        // El trazo en curso se guarda sin deformar; se muestra deformado bajo el dedo.
-        trazo?.let { pintar(canvas, if (malla.identidad) it else trazoDeformado(it,malla)) }
-        canvas.restoreToCount(grupo); canvas.restoreToCount(estado)
-    }
-    private val puntoMalla = FloatArray(2)
-    private fun trazoDeformado(t: Trazo, malla: PoseMallaRig): Trazo {
-        val copia = Trazo(t.color,t.grosor,t.opacidad,t.borrar,t.tipo,t.pincel,t.relleno)
-        for (p in t.puntos) {
-            MotorDeformacion.deformar(malla,p.x,p.y,puntoMalla)
-            copia.agregar(puntoMalla[0],puntoMalla[1])
-        }
-        return copia
-    }
-    private fun capasEnOrden(doc: CapasDibujo, orden: List<String>): List<CapaDibujo> {
-        if (orden.isEmpty()) return doc.capas
-        val capasPorId = doc.capas.associateBy(CapaDibujo::id)
-        // Una guía de cebolla contiene solo parte de las capas.
-        return orden.mapNotNull(capasPorId::get)
-    }
-
     private fun dibujarCapas(canvas: Canvas, incluirActual: Boolean, incluirTrazo: Boolean = incluirActual,
                              documento: CapasDibujo = capas, filtro: Paint = this.filtro,
                              previsualizarOpacidad: Boolean = false,
-                             movimientos: Map<String, MovimientoCapaBract> = if (documento === capas) movimientosVisibles else emptyMap(),
-                             ordenCapas: List<String> = emptyList(), despuesCapa: ((String) -> Unit)? = null) {
+                             movimientos: Map<String, MovimientoCapaBract> = if (documento === capas) movimientosVisibles else emptyMap()) {
         val provisional = if (previsualizarOpacidad) vistaOpacidadCapa else null
-        for (capa in capasEnOrden(documento, ordenCapas)) {
+        for (capa in documento.capas) {
             val opacidadCapa = if (provisional?.first === capa) provisional.second else capa.opacidad
             if (!capa.visible || opacidadCapa == 0) continue
             val movimiento = movimientos[capa.id]
-            if (movimiento != null && (movimiento.pose != PoseClaveBract() || capa.trazos.isEmpty() ||
-                        movimiento.malla?.identidad == false)) {
+            if (movimiento != null && (movimientos.mallaRig(capa.id)!=null || movimiento.pose != PoseClaveBract() || capa.trazos.isEmpty())) {
                 dibujarCapaAnimada(canvas,capa,movimiento,filtro,opacidadCapa,
-                    if(incluirTrazo && capa == documento.activa) actual else null)
-                despuesCapa?.invoke(capa.id)
+                    if(incluirTrazo && capa == documento.activa) actual else null, movimientos.mallaRig(capa.id))
                 continue
             }
             val alpha = (opacidadCapa * 255f / 100f).roundToInt()
@@ -1658,7 +1631,6 @@ internal class Lienzo(
                 borrarRegion(canvas, seleccion.puntos)
                 dibujarRegion(canvas, seleccion.imagen, seleccion.estado)
                 canvas.restoreToCount(grupoSeleccion)
-                despuesCapa?.invoke(capa.id)
                 continue
             }
             val t = if (incluirTrazo && capa == documento.activa) actual else null
@@ -1679,7 +1651,6 @@ internal class Lienzo(
             canvas.restoreToCount(guardado)
             if (t != null) pintar(canvas, t)
             canvas.restoreToCount(grupo)
-            despuesCapa?.invoke(capa.id)
         }
     }
 
@@ -1727,9 +1698,11 @@ internal class Lienzo(
         if(preview && objetoEnEdicion==o.id && gestoBorrado) caminoBorradoPreview?.let { c.clipPath(it) }
         c.drawBitmap(o.imagen,null,o.rect(),p); c.restoreToCount(save)
     }
-    private fun dibujarTramosObjeto(canvas: Canvas, n: Int, tiempo: Float, capa: String? = null) {
+    private fun dibujarTramosObjeto(canvas: Canvas, conVista: Boolean) {
+        val n=lineaTiempo.fotogramaObjetoVisible(conVista)
+        val tiempo=lineaTiempo.tiempoObjetoVisible(conVista)
         for(o in lineaTiempo.tramosObjetos()) {
-            if ((capa != null && o.capa != capa) || n <= o.inicio || n > o.fin || o.imagen.isRecycled) continue
+            if(n<=o.inicio || n>o.fin || o.imagen.isRecycled) continue
             val pose=if(objetoGesto==o.id && fotogramaGestoObjeto==n && !lineaTiempo.enReproduccion)
                 poseGestoMovimiento ?: o.pose(n) else o.pose(tiempo)
             if(pose==null) continue
@@ -1742,6 +1715,24 @@ internal class Lienzo(
     }
     private fun rectTramo(o: TramoObjetoBract): RectF = RectF(o.x.toFloat(),o.y.toFloat(),(o.x+o.imagen.width).toFloat(),(o.y+o.imagen.height).toFloat()).apply {
         if(width()<24f) inset(-(24f-width())/2f,0f); if(height()<24f) inset(0f,-(24f-height())/2f)
+    }
+    private fun dibujarGuiaMalla(canvas:Canvas) {
+        if(!panelHuesos.mallaVisible()) return
+        val capa=capas.activa
+        val rig = lineaTiempo.motorHuesos
+        val pose = movimientosVisibles.mallaRig(capa.id)
+            ?: rig.deformacion.pose(capa.id, rig, lineaTiempo.fotogramaObjetoActual())
+            ?: return
+        val b = capa.bitmapSiExiste?.takeUnless { it.isRecycled }
+            ?: movimientosVisibles[capa.id]?.fuente?.takeUnless { it.isRecycled }
+        val limites = if (b != null) limiteRasterMovimiento(b) else RectF(area)
+        val estado=canvas.save()
+        try {
+            val recorte=android.graphics.Path().apply { addRect(area,android.graphics.Path.Direction.CW); transform(matriz) }
+            canvas.clipPath(recorte)
+            MotorDeformacion.dibujarGuia(canvas,area,pose,
+                if(capa.trazos.isNotEmpty()) capa.transformacion.matriz() else null,matriz,limites)
+        } finally { canvas.restoreToCount(estado) }
     }
     override fun onDraw(canvas: Canvas) {
 
@@ -1758,6 +1749,7 @@ internal class Lienzo(
         val escena = escenaPlay
         if (escena != null && lineaTiempo.enReproduccion) {
             dibujarEscenaPlay(canvas,escena)
+            dibujarTramosObjeto(canvas,true)
             canvas.restoreToCount(estado)
             return
         }
@@ -1766,13 +1758,13 @@ internal class Lienzo(
             filtro.alpha = 255
             canvas.drawBitmap(vista, null, area, filtro)
             dibujarCebolla(canvas)
-            if (!lineaTiempo.objetosHorneadosEnPlay()) {
-                dibujarTramosObjeto(canvas, lineaTiempo.fotogramaObjetoVisible(true), lineaTiempo.tiempoObjetoVisible(true))
-            }
+            dibujarTramosObjeto(canvas,true)
+            if (!lineaTiempo.enReproduccion) simetria.guias(canvas)
             canvas.restoreToCount(estado)
             if (!lineaTiempo.enReproduccion) {
                 dibujarCursorPincel(canvas)
                 simetria.dibujarMenu(canvas, resources.displayMetrics.density, width)
+                dibujarGuiaMalla(canvas)
                 panelHuesos.dibujar(canvas,matriz)
                 paletaFlotante.dibujar(canvas, width, height, resources.displayMetrics.density, colorPincel, grosor, opacidad)
             }
@@ -1784,13 +1776,15 @@ internal class Lienzo(
             pinturaFondo
         )
 
-        val n = lineaTiempo.fotogramaObjetoVisible(false)
-        val tiempo = lineaTiempo.tiempoObjetoVisible(false)
-        dibujarCapas(canvas, incluirActual = true, previsualizarOpacidad = true,
-            despuesCapa = if (lineaTiempo.tramosObjetos().isEmpty()) null
-                else { id -> dibujarTramosObjeto(canvas, n, tiempo, id) })
+        dibujarCapas(
+            canvas,
+            incluirActual = true,
+            previsualizarOpacidad = true
+        )
         // Solo una guía visual: nunca se pinta sobre los bitmaps de las capas.
         dibujarCebolla(canvas)
+        dibujarTramosObjeto(canvas,false)
+        if (!lineaTiempo.enReproduccion) simetria.guias(canvas)
 
         canvas.restoreToCount(estado)
 
@@ -1822,6 +1816,7 @@ internal class Lienzo(
         if (!lineaTiempo.enReproduccion) {
             dibujarCursorPincel(canvas)
             simetria.dibujarMenu(canvas, resources.displayMetrics.density, width)
+            dibujarGuiaMalla(canvas)
             panelHuesos.dibujar(canvas,matriz)
             paletaFlotante.dibujar(canvas, width, height, resources.displayMetrics.density, colorPincel, grosor, opacidad)
         }
@@ -2016,12 +2011,7 @@ internal class Lienzo(
     private var poseInversaEdicion: PoseClaveBract? = null
     private fun mapearDibujo(x: Float,y: Float): Boolean {
         mapear(x,y)
-        val movimiento = movimientosVisibles[capas.activa.id] ?: return dentro()
-        movimiento.malla?.let { malla ->
-            // Dibujar sobre una pose: el punto vuelve al dibujo vinculado.
-            if (!malla.identidad) { MotorDeformacion.invertirPunto(malla,punto[0],punto[1],punto); return dentro() }
-        }
-        val pose = movimiento.pose
+        val pose = movimientosVisibles[capas.activa.id]?.pose ?: return dentro()
         if (poseInversaEdicion != pose) {
             if (!matrizMovimiento(pose).invert(inversaMovimientoEdicion)) return false
             poseInversaEdicion = pose
@@ -2122,11 +2112,7 @@ internal class Lienzo(
             val movimiento=movimientosVisibles[capa.id]
             val propio=capa.bitmapSiExiste?.takeIf { capa.trazos.isNotEmpty() }
             val raster=if(movimiento!=null && capa.trazos.isEmpty()) movimiento.fuente else capa.bitmapSiExiste
-            val malla=movimiento?.malla?.takeUnless { it.identidad }
-            if(malla!=null) {
-                MotorDeformacion.invertirPunto(malla,local[0],local[1],local)
-                if(propio!=null) capa.transformacion.aLocal(local)
-            } else if(movimiento!=null) {
+            if(movimiento!=null) {
                 val inversa=Matrix()
                 if(!matrizMovimiento(movimiento.pose).invert(inversa)) continue
                 inversa.mapPoints(local)
@@ -2673,6 +2659,7 @@ internal class Lienzo(
     // Copiar los trazos de la fuente una sola vez si el fotograma heredado va a editarse.
     // No cambiar el fotograma de origen; la transformación de movimiento sigue aparte.
     override fun prepararDibujoMovimiento(): Boolean {
+        if(movimientosVisibles.mallaRig(capas.activa.id)!=null) { aviso("Para añadir dibujos usa otra capa y vincúlala al esqueleto"); return false }
         if (!puedeDibujar()) return false
         val capa = capas.activa
         val movimiento = movimientosVisibles[capa.id] ?: return true
@@ -3484,9 +3471,14 @@ internal class Lienzo(
     // Todos los rasterizados especulativos usan un documento privado, no el lienzo visible.
     // Un solo trabajo por editor; la publicación y la caché se modifican en el hilo UI.
     override fun bytesFuenteMovimiento(): Long = ancho.toLong()*alto.toLong()*4L
+    override fun capturarFuenteMalla(posicion:Int):Bitmap? {
+        val capa=capas.capas.getOrNull(posicion) ?: return null
+        if(capa.trazos.isEmpty() || capa.bitmapSiExiste?.isRecycled != false) return null
+        return capturarFuenteMovimiento(posicion)
+    }
     override fun capturarFuenteMovimiento(posicion: Int): Bitmap? {
         val capa=capas.capas.getOrNull(posicion) ?: return null
-        if(capa.trazos.isEmpty()) return null
+        if(capa.trazos.isEmpty() && capa.bitmapSiExiste?.isRecycled != false) return null
         return try { miniCapaRaster(capa,maxOf(ancho,alto),fuente=true) }
         catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
     }
@@ -3511,7 +3503,7 @@ internal class Lienzo(
         return iniciarRaster(datos,lado,posicion,false,fuenteMovimiento=true,rasterPuro=true,entregar=entregar)
     }
     private fun miniCapaRaster(capa: CapaDibujo, lado: Int, movimiento: MovimientoCapaBract? = null, fuente: Boolean = false,
-                               rasterPuro: Boolean = false): Bitmap {
+                               rasterPuro: Boolean = false, malla:PoseMallaRig?=null): Bitmap {
         val escala = minOf(1f, lado.toFloat() / maxOf(ancho, alto))
         val w = maxOf(1, (ancho * escala).roundToInt())
         val h = maxOf(1, (alto * escala).roundToInt())
@@ -3520,7 +3512,7 @@ internal class Lienzo(
         c.scale(w.toFloat() / ancho, h.toFloat() / alto)
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         if(movimiento!=null && !fuente) {
-            if(capa.visible) dibujarCapaAnimada(c,capa,movimiento,p,capa.opacidad)
+            if(capa.visible) dibujarCapaAnimada(c,capa,movimiento,p,capa.opacidad,malla=malla)
         } else {
             if (!rasterPuro) c.concat(capa.transformacion.matriz())
             c.clipRect(area)
@@ -3531,8 +3523,7 @@ internal class Lienzo(
     }
 
     private fun capturarCebolla(doc: CapasDibujo, lado: Int, ids: Set<String>,
-                                movimientos: Map<String, MovimientoCapaBract> = if (doc === capas) movimientosVisibles else emptyMap(),
-                                ordenCapas: List<String> = emptyList()): Bitmap {
+                                movimientos: Map<String, MovimientoCapaBract> = if (doc === capas) movimientosVisibles else emptyMap()): Bitmap {
         val escala = minOf(1f, lado.toFloat() / maxOf(ancho, alto))
         val w = maxOf(1, (ancho * escala).roundToInt())
         val h = maxOf(1, (alto * escala).roundToInt())
@@ -3541,10 +3532,10 @@ internal class Lienzo(
             val c = Canvas(b)
             c.scale(w.toFloat()/ancho,h.toFloat()/alto); c.clipRect(area)
             val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            for (capa in capasEnOrden(doc, ordenCapas)) {
+            for (capa in doc.capas) {
                 if (capa.id !in ids || !capa.visible || capa.opacidad == 0) continue
                 val movimiento=movimientos[capa.id]
-                if(movimiento!=null) { dibujarCapaAnimada(c,capa,movimiento,p,capa.opacidad); continue }
+                if(movimiento!=null) { dibujarCapaAnimada(c,capa,movimiento,p,capa.opacidad,malla=movimientos.mallaRig(capa.id)); continue }
                 val bitmap = capa.bitmapSiExiste ?: continue
                 val s = c.save()
                 c.concat(capa.transformacion.matriz()); c.clipRect(area)
@@ -3561,37 +3552,33 @@ internal class Lienzo(
         catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
     }
 
-    override fun vistaCebollaRAM(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract>,
-                                  ordenCapas: List<String>): Bitmap? {
+    override fun vistaCebollaRAM(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract>): Bitmap? {
         if (ids.isEmpty()) return null
         val reciente = fotogramasRecientes[datos]?.documento ?: return null
-        return try { capturarCebolla(reciente, lado, ids, movimientos, ordenCapas) }
+        return try { capturarCebolla(reciente, lado, ids, movimientos) }
         catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
     }
 
-    override fun solicitarVistaCebolla(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract>,
-                                       ordenCapas: List<String>, entregar: (Bitmap?) -> Unit): Boolean {
+    override fun solicitarVistaCebolla(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract>, entregar: (Bitmap?) -> Unit): Boolean {
         if (ids.isEmpty()) return false
-        vistaCebollaRAM(datos, lado, ids, movimientos, ordenCapas)?.let { entregar(it); return true }
+        vistaCebollaRAM(datos, lado, ids, movimientos)?.let { entregar(it); return true }
         if (preparandoRaster()) return false
-        return iniciarRaster(datos, lado, null, false, ids, movimientos = movimientos, ordenCapas = ordenCapas, entregar = entregar)
+        return iniciarRaster(datos, lado, null, false, ids, movimientos=movimientos, entregar=entregar)
     }
 
-    override fun solicitarVistaGuardada(datos: String, lado: Int, idCapa: String?, conservar: Boolean,
-                                        movimientos: Map<String, MovimientoCapaBract>, ordenCapas: List<String>,
-                                        entregar: (Bitmap?) -> Unit): Boolean {
+    override fun solicitarVistaGuardada(datos: String, lado: Int, posicion: Int?, conservar: Boolean,
+                                        movimientos: Map<String, MovimientoCapaBract>, entregar: (Bitmap?) -> Unit): Boolean {
         if (preparandoRaster()) return false
         val reciente = fotogramasRecientes[datos]?.documento
         if (reciente != null) {
             val b = try {
-                if (idCapa != null) reciente.capas.firstOrNull { it.id == idCapa }?.let { miniCapaRaster(it, lado, movimientos[it.id]) }
-                else capturarDocumento(reciente, lado, false, movimientos = movimientos, ordenCapas = ordenCapas)
+                if (posicion != null) reciente.capas.getOrNull(posicion)?.let { miniCapaRaster(it, lado, movimientos[it.id],malla=movimientos.mallaRig(it.id)) }
+                else capturarDocumento(reciente, lado, false, movimientos=movimientos)
             } catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }
             entregar(b)
             return true
         }
-        return iniciarRaster(datos, lado, null, conservar, movimientos = movimientos, idCapa = idCapa,
-            ordenCapas = ordenCapas, entregar = entregar)
+        return iniciarRaster(datos, lado, posicion, conservar, movimientos=movimientos, entregar = entregar)
     }
 
     private fun liberarRasterPrivado(doc: CapasDibujo?) {
@@ -3608,9 +3595,7 @@ internal class Lienzo(
 
     private fun iniciarRaster(datos: String, lado: Int, posicion: Int?, conservar: Boolean,
                               idsCebolla: Set<String>? = null, movimientos: Map<String, MovimientoCapaBract> = emptyMap(),
-                              fuenteMovimiento: Boolean = false, rasterPuro: Boolean = false,
-                              idCapa: String? = null, ordenCapas: List<String> = emptyList(), entregar: (Bitmap?) -> Unit): Boolean {
-        val individual = posicion != null || idCapa != null
+                              fuenteMovimiento: Boolean = false, rasterPuro: Boolean = false, entregar: (Bitmap?) -> Unit): Boolean {
         if (preparandoRaster() || !isAttachedToWindow || windowVisibility != View.VISIBLE) return false
         val porCapa = ancho.toLong() * alto.toLong() * 4L
         if (MemoriaBract.disponible() < porCapa * 3L + MemoriaBract.margen) return false
@@ -3645,23 +3630,15 @@ internal class Lienzo(
                         if (elegidas.length() > 0) {
                             raiz.put("capas", elegidas); raiz.put("activa", elegidas.getJSONObject(0).getString("id"))
                         }
-                    } else if (individual && lista != null && raiz != null) {
-                        val capa = if (posicion != null) lista.optJSONObject(posicion)
-                        else (0 until lista.length()).firstNotNullOfOrNull { i ->
-                            lista.optJSONObject(i)?.takeIf { it.optString("id") == idCapa }
-                        }
-                        if (capa == null) {
-                            raiz.put("capas", JSONArray())
-                        } else {
-                            raiz.put("capas", JSONArray().put(capa)); raiz.put("activa", capa.getString("id"))
-                        }
+                    } else if (posicion != null && lista != null && raiz != null) {
+                        val capa = lista.getJSONObject(posicion)
+                        raiz.put("capas", JSONArray().put(capa)); raiz.put("activa", capa.getString("id"))
                     }
                     val cantidad = capasConContenido(json)
                     val estimado = porCapa * cantidad
                     if (idsCebolla != null && indicesCebolla.isEmpty()) {
                         vista = Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888)
-                    } else if (!(individual && raiz?.optJSONArray("capas")?.length() == 0) &&
-                        MemoriaBract.disponible() >= estimado + porCapa * 2L + MemoriaBract.margen &&
+                    } else if (MemoriaBract.disponible() >= estimado + porCapa * 2L + MemoriaBract.margen &&
                         (lado > 0 || estimado <= espacioEditable)) {
                         val doc = CapasDibujo(ancho, alto, colorFondo)
                         documento = doc
@@ -3673,15 +3650,15 @@ internal class Lienzo(
                                 if (capa.trazos.isEmpty()) continue
                                 if (!cacheRaster.recuperar(claveOriginal, indicesCebolla[i], capa.bitmap)) reconstruir(capa, rasterAuxiliar)
                             }
-                            vista = capturarCebolla(doc, lado, idsCebolla, movimientos, ordenCapas)
+                            vista = capturarCebolla(doc, lado, idsCebolla, movimientos)
                         } else {
-                            reconstruirDocumento(doc, json, if (individual) json.toString() else datos, rasterAuxiliar,
-                                escribir = !individual && lado > 0)
-                            if (lado > 0) vista = if (individual) {
+                            reconstruirDocumento(doc, json, if (posicion == null) datos else json.toString(), rasterAuxiliar,
+                                escribir = posicion == null && lado > 0)
+                            if (lado > 0) vista = if (posicion != null) {
                                 if(fuenteMovimiento && doc.activa.trazos.isEmpty()) null
-                                else miniCapaRaster(doc.activa, lado, movimientos[doc.activa.id], fuenteMovimiento, rasterPuro)
+                                else miniCapaRaster(doc.activa, lado, movimientos[doc.activa.id], fuenteMovimiento, rasterPuro,movimientos.mallaRig(doc.activa.id))
                             } else capturarDocumento(doc, lado, false, fondoTrabajo,
-                                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG), movimientos, ordenCapas)
+                                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG), movimientos)
                         }
                     }
                 } catch (_: OutOfMemoryError) {
@@ -3690,7 +3667,7 @@ internal class Lienzo(
                     android.util.Log.w("BractRendimiento", "Raster auxiliar", e)
                     liberarRasterPrivado(documento); documento = null; vista?.recycle(); vista = null
                 }
-                if (!conservar || individual) {
+                if (!conservar || posicion != null) {
                     liberarRasterPrivado(documento); documento = null
                 }
                 val resultadoDoc = documento
@@ -3699,7 +3676,7 @@ internal class Lienzo(
                 entregaRaster.post {
                     rasterEnCurso = false
                     if (generacion == generacionRaster && isAttachedToWindow && windowVisibility == View.VISIBLE) {
-                        if (conservar && !individual && resultadoDoc != null && !fotogramasRecientes.containsKey(datos)) {
+                        if (conservar && posicion == null && resultadoDoc != null && !fotogramasRecientes.containsKey(datos)) {
                             conservarFotograma(datos, resultadoDoc, especulativo = true)
                         }
                         if (resultadoDoc != null && fotogramasRecientes[datos]?.documento !== resultadoDoc) {
@@ -3730,7 +3707,7 @@ internal class Lienzo(
     override fun dimensionesVideo(): Pair<Int,Int> = ancho to alto
 
     // Exportador privado: nunca carga los fotogramas en el editor ni utiliza las miniaturas.
-    override fun crearRenderVideo(ordenCapas: List<String>): RenderVideoBract = object : RenderVideoBract {
+    override fun crearRenderVideo(): RenderVideoBract = object : RenderVideoBract {
         private var documento: CapasDibujo? = null
         private var anterior: String? = null
         private val motor = MotorRaster()
@@ -3754,31 +3731,26 @@ internal class Lienzo(
             c.scale(salida.width.toFloat()/ancho,salida.height.toFloat()/alto)
             c.clipRect(area)
             if (Color.alpha(colorFondo)>0) c.drawColor(colorFondo)
-            dibujarCapas(c, false, false, requireNotNull(documento), p, false, movimientos, ordenCapas) { id ->
-                for (v in objetos) {
-                    val o = v.tramo
-                    if (o.capa != id || n <= o.inicio || n > o.fin || v.opacidad <= 0) continue
-                    check(!o.imagen.isRecycled) { "Recurso del objeto no disponible" }
-                    val pose = o.pose(tiempo) ?: continue
-                    p.alpha = (v.opacidad * pose.opacidad * 255 / 10000).coerceIn(0, 255)
-                    dibujarImagenObjeto(c, o, pose, n, p, false)
-                    p.alpha = 255
-                }
+            dibujarCapas(c,false,false,requireNotNull(documento),p,false,movimientos)
+            for (v in objetos) {
+                val o=v.tramo
+                // Igual que el editor: en el origen se muestra el dibujo tradicional.
+                if (n<=o.inicio || n>o.fin || v.opacidad<=0) continue
+                check(!o.imagen.isRecycled) { "Recurso del objeto no disponible" }
+                val pose=o.pose(tiempo) ?: continue
+                p.alpha=(v.opacidad*pose.opacidad*255/10000).coerceIn(0,255)
+                dibujarImagenObjeto(c,o,pose,n,p,false)
             }
             p.alpha=255
         }
         override fun close() { liberarRasterPrivado(documento); documento=null; anterior=null }
     }
 
-    override fun capturarVistaFotograma(lado: Int, fotogramaConObjetos: Int?): Bitmap =
-        capturarDocumento(capas, lado, true, despuesCapa = fotogramaConObjetos?.let { n ->
-            { canvas, id -> dibujarTramosObjeto(canvas, n, n.toFloat(), id) }
-        })
+    override fun capturarVistaFotograma(lado: Int): Bitmap = capturarDocumento(capas, lado, true)
 
     private fun capturarDocumento(documento: CapasDibujo, lado: Int, incluirActual: Boolean,
                                   fondo: Paint = pinturaFondo, filtro: Paint = this.filtro,
-                                  movimientos: Map<String, MovimientoCapaBract> = if (documento === capas) movimientosVisibles else emptyMap(),
-                                  ordenCapas: List<String> = emptyList(), despuesCapa: ((Canvas, String) -> Unit)? = null): Bitmap {
+                                  movimientos: Map<String, MovimientoCapaBract> = if (documento === capas) movimientosVisibles else emptyMap()): Bitmap {
         val escala = minOf(1f, lado.toFloat() / maxOf(ancho, alto))
         val w = maxOf(1, (ancho * escala).roundToInt())
         val h = maxOf(1, (alto * escala).roundToInt())
@@ -3788,9 +3760,7 @@ internal class Lienzo(
             c.scale(w.toFloat() / ancho, h.toFloat() / alto)
             c.clipRect(area)
             c.drawRect(area, fondo)
-            dibujarCapas(c, incluirActual = incluirActual, incluirTrazo = false, documento = documento, filtro = filtro,
-                movimientos = movimientos, ordenCapas = ordenCapas,
-                despuesCapa = despuesCapa?.let { publicar -> { id -> publicar(c, id) } })
+            dibujarCapas(c, incluirActual = incluirActual, incluirTrazo = false, documento = documento, filtro = filtro, movimientos=movimientos)
             return imagen
         } catch (e: Throwable) {
             imagen.recycle()
@@ -3901,6 +3871,3 @@ internal class Lienzo(
 }
 
 // MOTOR DE RELLENO POR CAPA
-
-
-

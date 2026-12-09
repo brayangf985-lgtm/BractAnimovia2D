@@ -42,7 +42,7 @@ internal object MemoriaBract {
 
 /** Miniaturas de la capa activa del documento, de fondo a frente. */
 internal data class VistaCapaBract(
-    val id: String, val nombre: String, val imagen: Bitmap?, val activa: Boolean,
+    val nombre: String, val imagen: Bitmap?, val activa: Boolean,
     val visible: Boolean, val bloqueada: Boolean, val opacidad: Int = 100
 )
 
@@ -60,7 +60,7 @@ internal data class ObjetoVideoBract(val tramo: TramoObjetoBract, val opacidad: 
 internal interface EditorFotogramas {
     var grosor: Float
     fun dimensionesVideo(): Pair<Int,Int>
-    fun crearRenderVideo(ordenCapas: List<String>): RenderVideoBract
+    fun crearRenderVideo(): RenderVideoBract
     fun mostrarMovimientos(movimientos: Map<String, MovimientoCapaBract>)
     fun matrizCapaPlay(datos: JSONObject?): android.graphics.Matrix
     fun solicitarCapaPlay(datos: String, posicion: Int, lado: Int, entregar: (Bitmap?) -> Unit): Boolean
@@ -75,13 +75,13 @@ internal interface EditorFotogramas {
     fun identificandoObjeto(): Boolean
     fun cancelarIdentificacionObjeto()
     fun capturarFuenteMovimiento(posicion: Int): Bitmap?
+    fun capturarFuenteMalla(posicion:Int):Bitmap? = capturarFuenteMovimiento(posicion)
     fun solicitarFuenteMovimiento(datos: String, posicion: Int, entregar: (Bitmap?) -> Unit): Boolean
     fun bytesFuenteMovimiento(): Long
     fun mostrarCebolla(vistas: List<VistaCebollaBract>)
-    fun vistaCebollaRAM(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract>, ordenCapas: List<String>): Bitmap?
+    fun vistaCebollaRAM(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract> = emptyMap()): Bitmap?
     fun vistaCebollaActual(lado: Int, ids: Set<String>): Bitmap?
-    fun solicitarVistaCebolla(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract>,
-                              ordenCapas: List<String>, entregar: (Bitmap?) -> Unit): Boolean
+    fun solicitarVistaCebolla(datos: String, lado: Int, ids: Set<String>, movimientos: Map<String, MovimientoCapaBract> = emptyMap(), entregar: (Bitmap?) -> Unit): Boolean
     var modificado: Boolean
     fun datosFotograma(): JSONArray
     fun datosFotogramaVacio(): String
@@ -91,22 +91,19 @@ internal interface EditorFotogramas {
     fun diagnosticoCarga(): String
     fun prepararFotogramaVecino(datos: String, cercanos: List<String>, cantidadCapas: Int): Boolean
     fun preparandoRaster(): Boolean
-    fun capturarVistaFotograma(lado: Int, fotogramaConObjetos: Int? = null): Bitmap
+    fun capturarVistaFotograma(lado: Int): Bitmap
     fun ladoVistaReproduccion(pixelesMax: Long): Int
     fun datosFotogramaEnReposo(): JSONArray?
     fun mostrarVistaFotograma(vista: Bitmap?)
     fun prepararDuplicado()
     fun enReposoParaVistas(): Boolean
-    fun solicitarVistaGuardada(datos: String, lado: Int, idCapa: String?, conservar: Boolean,
-                               movimientos: Map<String, MovimientoCapaBract>,
-                               ordenCapas: List<String> = emptyList(), entregar: (Bitmap?) -> Unit): Boolean
+    fun solicitarVistaGuardada(datos: String, lado: Int, posicion: Int?, conservar: Boolean,
+                               movimientos: Map<String, MovimientoCapaBract> = emptyMap(), entregar: (Bitmap?) -> Unit): Boolean
     fun miniaturaPistaCache(datos: String, posicion: Int): Bitmap?
     fun elegirPistaSilenciosa(posicion: Int): Boolean
     fun previsualizarOpacidadCapa(posicion: Int, opacidad: Int?)
     fun aplicarMetaCapa(posicion: Int, nombre: String, visible: Boolean, bloqueada: Boolean, opacidad: Int): Boolean
     fun vistasCapas(): List<VistaCapaBract>
-    fun miniaturaCapaActual(posicion: Int): Bitmap?
-    fun aplicarOrdenCapas(estado: EstadoOrdenCapas): Boolean
     fun elegirCapa(posicion: Int)
     fun nuevaCapaDesdeTira()
     fun moverCapaDesdeTira(direccion: Int)
@@ -453,7 +450,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private val medidasUI = MedidasTiempoBract()
     private val anchoFotogramaUI get() = medidasUI.anchoFotograma
     private val altoFotogramaUI get() = medidasUI.altoFotograma
-    private val separacionFotogramaUI = 3
+    private val separacionFotogramaUI = 4
     // El motor de audio recibe únicamente datos y operaciones del editor.
     private val motorAudio by lazy {
         MotorAudio(lienzo, { fotogramas.size }, { indice }, { fps },
@@ -484,7 +481,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     }
     private fun LinearLayout.agregarBoton(b: Button, ancho: Int = -2) {
         addView(b, LinearLayout.LayoutParams(if (ancho == -2) -2 else dp(ancho), dp(38)).apply {
-            marginEnd = dp(2)
+            marginEnd = dp(3)
         })
     }
 
@@ -496,8 +493,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private var scrollCapas: android.widget.ScrollView? = null
     private var etiquetaCapas: TextView? = null
     private var eliminarCapa: Button? = null
-    private var capaAnterior: Button? = null
-    private var capaSiguiente: Button? = null
     private var crearCapa: Button? = null
     private var ajustesCapas: Button? = null
     private var capasFotograma = -1
@@ -515,16 +510,11 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private var destinoCapa = -1
     private var posicionArrastre = 0f
     private var sobreCapas = false
-    private var ultimoAvanceCapa = 0L
     private var copiaFotograma: String? = null
     // Las pistas se ordenan de fondo a frente. Los fotogramas comparten el reloj.
     private val pistas = ArrayList<JSONObject>()
     private var pistaActiva = 0
     private var formatoPistas = false
-    private var ordenActualPendiente = false
-    private val historialOrdenCapas = HistorialOrdenCapas()
-    private var ultimoGestoCapas = -1000L
-    private var tocandoCapas = false
     private val miniPistas = LinkedHashMap<Int, Bitmap?>()
     private var tituloPista: TextView? = null
 
@@ -550,23 +540,24 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             exportacionVideo == null && arrastreCapa == null && !editor.operacionImagenPendiente()
     private fun poseHueso(id: String, n: Int, pista: PistaMovimiento): PoseClaveBract? {
         val original = pista.pose(n) ?: return null
+        if (motorHuesos.deformacion.contiene(id)) return PoseClaveBract()
         if (!ligadoHueso(id)) return original
         val (w,h)=editor.dimensionesVideo()
         return motorHuesos.pose(id,n,w,h) ?: original
     }
     private fun marcasHuesos() {
+        for(id in motorHuesos.deformacion.capas()) {
+            val p=movimientos[id] ?: continue
+            p.claves.clear(); p.claves[p.origen]=PoseClaveBract()
+            for(h in motorHuesos.deformacion.ids(id)) for(n in motorHuesos.clavesJerarquia(h))
+                if(n>=p.origen && n in fotogramas.indices) p.claves[n]=PoseClaveBract()
+        }
         for (h in motorHuesos.huesos.values) {
             val claves = motorHuesos.clavesJerarquia(h.id)
             val p = h.capa?.let { movimientos[it] } ?: continue
             p.claves.clear()
             p.claves[p.origen] = PoseClaveBract()
             for (n in claves) if(n>=p.origen && n in fotogramas.indices) p.claves[n]=PoseClaveBract()
-        }
-        for (capa in motorHuesos.deformacion.capas()) {
-            val p = movimientos[capa] ?: continue
-            p.claves.clear()
-            p.claves[p.origen] = PoseClaveBract()
-            for (n in motorHuesos.clavesMalla(capa)) if(n>=p.origen && n in fotogramas.indices) p.claves[n]=PoseClaveBract()
         }
     }
     fun cambioHuesos(desde: Int = 0, hasta: Int = fotogramas.lastIndex, visual: Boolean = true) {
@@ -593,6 +584,66 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para vincular") }
         catch (_: Exception) { aviso("No se pudo vincular la capa") }
     }
+    fun capaTieneMalla():Boolean = idMovimiento()?.let { motorHuesos.deformacion.contiene(it) }==true
+    fun vincularMalla():Boolean {
+        if(!listo() || !huesosEditables()) { aviso("Termina la reproducción o edición antes de vincular"); return false }
+        try {
+            // Sincronizar primero: al importar o dibujar se puede haber creado otra pista.
+            capturarActual(false,false)
+            val id=idMovimiento()?.takeIf { it.isNotBlank() } ?: run { aviso("Selecciona la capa del personaje"); return false }
+            if(motorHuesos.deformacion.contiene(id)) {
+                editor.mostrarVistaFotograma(null)
+                mostrarMovimientoActual()
+                aviso("Malla activa; selecciona otra capa para vincular más dibujos")
+                return true
+            }
+            var h=motorHuesos.activo()?.takeIf { it.tipo==TipoHueso.CUERPO }
+                ?: motorHuesos.huesos.values.firstOrNull { it.tipo==TipoHueso.CUERPO && it.padre==null }
+                ?: run { aviso("Crea un hueso corporal"); return false }
+            if(h.tipo!=TipoHueso.CUERPO) { aviso("Selecciona un hueso corporal"); return false }
+            while(h.padre!=null) { h=motorHuesos.huesos[h.padre!!] ?: break }
+            val rigidos=motorHuesos.huesos.values.filter { it.capa==id }
+            if(tramosObjeto.values.any { it.capa==id } || (id in movimientos && rigidos.isEmpty())) {
+                aviso("La capa tiene movimiento independiente; conserva esa animación antes de convertirla."); return false
+            }
+            if(rigidos.any { motorHuesos.ramaAnimada(it.id) }) {
+                aviso("La capa tiene animación de huesos; no se convertirá automáticamente."); return false
+            }
+            if(pistas[pistaActiva].optBoolean("bloqueada",false) || !pistas[pistaActiva].optBoolean("visible",true)) {
+                aviso("Desbloquea y muestra la capa del personaje"); return false
+            }
+            val enlace=motorHuesos.deformacion.preparar(motorHuesos,h.id,indice)
+                ?: run { aviso("No se pudo calcular la malla de este esqueleto"); return false }
+            if(memoriaFuentes()+editor.bytesFuenteMovimiento()>limiteFuentes ||
+                MemoriaBract.disponible()<editor.bytesFuenteMovimiento()+MemoriaBract.margen) {
+                aviso("Memoria insuficiente para vincular esta capa"); return false
+            }
+            // El raster visible es independiente de los trabajos de miniaturas.
+            val fuente=editor.capturarFuenteMalla(pistaActiva)
+                ?: run { aviso("La capa elegida no tiene dibujo visible en este fotograma"); return false }
+            val pista=PistaMovimiento(indice)
+            pista.claves[indice]=PoseClaveBract()
+            rigidos.forEach { it.capa=null }
+            quitarFuentes(id)
+            movimientos[id]=pista
+            fuentesMovimiento[FuenteClave(id,indice)]=fuente
+            fuentesFallidas.remove(FuenteClave(id,indice))
+            motorHuesos.deformacion.vincular(id,enlace)
+            modoMovimiento=false; provisionalMovimiento=null
+            cambioHuesos()
+            mostrarMovimientoActual()
+            aviso("Malla vinculada: "+enlace.huesos.size+" huesos")
+            return true
+        } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para la malla"); return false }
+        catch (e: Exception) { aviso("No se pudo vincular: "+(e.message ?: "error de preparación")); return false }
+    }
+    fun desvincularMalla() {
+        if(!huesosEditables()) return
+        val id=idMovimiento() ?: return
+        if(!motorHuesos.deformacion.contiene(id)) { aviso("La capa no tiene malla"); return }
+        motorHuesos.deformacion.quitar(id); movimientos.remove(id); quitarFuentes(id)
+        cambioHuesos()
+    }
     fun desvincularHueso() {
         if(!huesosEditables()) return
         val h=motorHuesos.activo() ?: return
@@ -600,74 +651,15 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         h.capa=null; movimientos.remove(id); quitarFuentes(id)
         cambioHuesos()
     }
-    fun capaTieneMalla(): Boolean = idMovimiento()?.let { motorHuesos.vinculadoMalla(it) } == true
-    /** Mallas de las capas visibles vinculadas al esqueleto, en la pose del fotograma actual. */
-    fun mallasVisibles(): List<PoseMallaRig> {
-        val n=fotogramaObjetoActual()
-        return motorHuesos.deformacion.capas().mapNotNull { id ->
-            val pista=pistas.firstOrNull { it.optString("id")==id } ?: return@mapNotNull null
-            if(!pista.optBoolean("visible",true)) return@mapNotNull null
-            if(n < (movimientos[id]?.origen ?: 0)) return@mapNotNull null
-            motorHuesos.malla(id,n)
-        }
-    }
-    fun capasConMalla(): Int = motorHuesos.deformacion.capas().count { id -> pistas.any { it.optString("id") == id } }
-    fun huesosNuevosMalla(): Int = idMovimiento()?.let { motorHuesos.deformacion.nuevosDisponibles(motorHuesos,it).size } ?: 0
-    /**
-     * Vincula la capa activa al esqueleto completo: el dibujo se deforma con todos los huesos.
-     * Si ya estaba vinculada, solo suma los huesos nuevos sin rehacer nada.
-     */
-    fun vincularMalla(): Boolean {
-        if(!huesosEditables() || !listo()) return false
-        if(editor.preparandoRaster()) { aviso("Espera a que termine la preparación del dibujo"); return false }
-        val id=idMovimiento() ?: return false
-        if(motorHuesos.vinculadoMalla(id)) return actualizarMalla()
-        if(motorHuesos.huesos.values.none { it.tipo==TipoHueso.CUERPO }) { aviso("Crea primero un esqueleto"); return false }
-        if(motorHuesos.huesos.values.any { it.capa==id }) { aviso("Esta capa está vinculada a un solo hueso. Desvincúlala primero"); return false }
-        if(id in movimientos || tramosObjeto.values.any { it.capa==id }) {
-            aviso("Esta capa ya tiene otro movimiento. Usa una capa sin animación"); return false
-        }
-        return try {
-            if(!asegurarMovimiento()) return false
-            if(!motorHuesos.deformacion.vincular(motorHuesos,id,indice)) {
-                movimientos.remove(id); quitarFuentes(id); aviso("No se pudo vincular la capa"); return false
-            }
-            modoMovimiento=false; provisionalMovimiento=null
-            cambioHuesos()
-            aviso("Capa vinculada al esqueleto. Lo que dibujes en ella seguirá a los huesos")
-            true
-        } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para vincular"); false }
-        catch (_: Exception) { aviso("No se pudo vincular la capa"); false }
-    }
-    /** Suma al vínculo de la capa activa los huesos creados después; conserva la animación. */
-    fun actualizarMalla(): Boolean {
-        if(!huesosEditables()) return false
-        val id=idMovimiento() ?: return false
-        if(!motorHuesos.vinculadoMalla(id)) { aviso("Vincula primero la capa al esqueleto"); return false }
-        val n=motorHuesos.deformacion.agregarNuevos(motorHuesos,id)
-        if(n==0) { aviso("La capa ya usa todos los huesos del esqueleto"); return false }
-        cambioHuesos()
-        aviso(if(n==1) "1 hueso nuevo añadido a la capa" else "$n huesos nuevos añadidos a la capa")
-        return true
-    }
-    fun desvincularMalla() {
-        if(!huesosEditables()) return
-        val id=idMovimiento() ?: return
-        if(!motorHuesos.vinculadoMalla(id)) { aviso("Esta capa no está vinculada al esqueleto"); return }
-        motorHuesos.deformacion.quitar(id)
-        if(motorHuesos.huesos.values.none { it.capa==id }) { movimientos.remove(id); quitarFuentes(id) }
-        cambioHuesos()
-        aviso("Capa desvinculada. El dibujo se conserva")
-    }
     fun dimensionesEsqueleto():Pair<Int,Int> = editor.dimensionesVideo()
     fun eliminarHuesos(ids:Set<String>) {
         if(!huesosEditables() || ids.isEmpty()) return
+        if(ids.any { motorHuesos.deformacion.afecta(it) }) { aviso("Desvincula las mallas que usan estos huesos antes de eliminarlos"); return }
         for(id in ids) {
             val h=motorHuesos.huesos[id] ?: continue
             val capa=h.capa ?: continue
             h.capa=null; movimientos.remove(capa); quitarFuentes(capa)
         }
-        for(capa in motorHuesos.deformacion.quitarHuesos(ids)) { movimientos.remove(capa); quitarFuentes(capa) }
         if(motorHuesos.borrarIds(ids)) cambioHuesos()
     }
     fun seleccionHuesoActualizada() { actualizarBotonQuitarClaveObjeto() }
@@ -713,9 +705,13 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             if (pistas.none { it.optString("id") == id }) continue
             val pose = (if (provisional && n == indice) provisionalMovimiento?.takeIf { it.first == id }?.second else null)
                 ?: poseHueso(id,n,pista) ?: continue
-            resultado[id] = MovimientoCapaBract(pose, fuentesMovimiento[FuenteClave(id, pista.origenEn(n))], motorHuesos.malla(id,n))
+            resultado[id] = MovimientoCapaBract(pose, fuentesMovimiento[FuenteClave(id, pista.origenEn(n))])
         }
-        return resultado
+        return conMallas(resultado,motorHuesos,n)
+    }
+    private fun <V> conMallas(valores:Map<String,V>,rig:MotorHuesos,n:Int):Map<String,V> {
+        val mallas=valores.keys.mapNotNull { id -> rig.deformacion.pose(id,rig,n)?.let { id to it } }.toMap()
+        return if(mallas.isEmpty()) valores else PosesMallaRig(valores,mallas)
     }
     private fun mostrarMovimientoActual() { editor.mostrarMovimientos(movimientosPara(indice, true)); actualizarBotonMovimiento(); lienzo.invalidate() }
     private fun actualizarBotonMovimiento() {
@@ -756,7 +752,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private fun actualizarBotonQuitarClaveObjeto() {
         val o = tramoBarra()
         botonQuitarClaveObjeto?.apply {
-            val hueso = motorHuesos.activo()?.takeIf { it.capa==idMovimiento() }
+            val hueso = motorHuesos.activo()?.takeIf { idMovimiento()?.let { c -> it.capa==c || it.id in motorHuesos.deformacion.ids(c) }==true }
             visibility = if ((o != null || hueso != null) && formatoPistas) View.VISIBLE else View.GONE
             val disponible = if(o != null) editarTramoObjeto(o) && o.claves.containsKey(indice)
             else hueso != null && huesosEditables() && hueso.claves.containsKey(indice)
@@ -769,7 +765,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if (navegando || tocandoTira || dedoEnLienzo || !listo()) return
         val o = tramoBarra()
         if(o==null) {
-            if(motorHuesos.activo()?.capa==idMovimiento()) quitarClaveHueso()
+            if(motorHuesos.activo()?.let { h -> idMovimiento()?.let { c -> h.capa==c || h.id in motorHuesos.deformacion.ids(c) }==true }==true) quitarClaveHueso()
             return
         }
         if (!editarTramoObjeto(o) || !o.claves.containsKey(indice)) return
@@ -903,7 +899,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if(huesosEditables() && n in fotogramas.indices && n!=indice) cambiar(n)
     }
     fun fijarPoseCompleta() {
-        if(huesosEditables() && motorHuesos.fijarPose(indice)) cambioHuesos(visual=motorHuesos.huesos.values.any { it.capa!=null })
+        if(huesosEditables() && motorHuesos.fijarPose(indice)) cambioHuesos(visual=(motorHuesos.deformacion.capas().isNotEmpty() || motorHuesos.huesos.values.any { it.capa!=null }))
     }
     fun fotogramaObjetoVisible(conVista: Boolean): Int = when {
         reproduciendo -> ultimoMostrado.takeIf { it >= 0 } ?: cursor
@@ -1080,7 +1076,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val ids = pistas.map { it.optString("id") }.toSet()
         tramosObjeto.entries.removeAll { it.value.capa !in ids }
         for (h in motorHuesos.huesos.values) if(h.capa?.let { it !in ids } == true) h.capa=null
-        for (capa in motorHuesos.deformacion.capas()) if (capa !in ids) motorHuesos.deformacion.quitar(capa)
+        for(id in motorHuesos.deformacion.capas()) if(id !in ids) motorHuesos.deformacion.quitar(id)
         motorHuesos.invalidar()
         val borrar = movimientos.keys.filter { it !in ids }
         if (borrar.isEmpty()) return
@@ -1314,7 +1310,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             pista.tramos.clear(); pista.tramos.putAll(segmentos)
             pista.claves.clear(); pista.claves.putAll(nuevas)
         }
-        for (id in borrar) { movimientos.remove(id); motorHuesos.huesos.values.filter { it.capa==id }.forEach { it.capa=null } }
+        for (id in borrar) { movimientos.remove(id); motorHuesos.deformacion.quitar(id); motorHuesos.huesos.values.filter { it.capa==id }.forEach { it.capa=null } }
         // Desplazar también las fuentes ya preparadas, sin reconstruir imágenes.
         val guardadas = fuentesMovimiento.toMap(); limpiarFuentesMovimiento()
         for ((k,b) in guardadas) if (!eliminar || k.n != n) {
@@ -1505,7 +1501,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             for (clave in faltan) {
                 val esActual = indice in fotogramas.indices && clave == claveCebolla(indice, clave.ids)
                 val imagen = if (esActual) editor.vistaCebollaActual(ladoCebolla, clave.ids)
-                else if (clave.revisionActual == 0L) editor.vistaCebollaRAM(clave.datos, ladoCebolla, clave.ids, movimientosPara(clave.n), idsPistas())
+                else if (clave.revisionActual == 0L) editor.vistaCebollaRAM(clave.datos, ladoCebolla, clave.ids, movimientosPara(clave.n))
                 else null
                 if (imagen != null || esActual) {
                     // Si no hay memoria para una copia activa, no insistir a cada tick.
@@ -1529,7 +1525,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             val sesion = sesionCebolla
             cebollaEnCurso = clave
             val iniciado = try {
-                editor.solicitarVistaCebolla(clave.datos, ladoCebolla, clave.ids, movimientosPara(clave.n), idsPistas()) { imagen ->
+                editor.solicitarVistaCebolla(clave.datos, ladoCebolla, clave.ids, movimientosPara(clave.n)) { imagen ->
                     if (sesion == sesionCebolla) {
                         cebollaEnCurso = null
                         if (panel != null) {
@@ -1691,10 +1687,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     }
     private fun normalizarDocumentoPista(d: JSONObject, porPosicion: Boolean = false): String {
         val anterior = listaPista(d); val nuevo = JSONArray()
-        val porId = if (porPosicion) emptyMap() else (0 until anterior.length())
-            .mapNotNull { anterior.optJSONObject(it) }.associateBy { it.optString("id") }
         for ((p, meta) in pistas.withIndex()) {
-            val c = if (porPosicion) anterior.optJSONObject(p) else porId[meta.optString("id")]
+            val c = if (porPosicion) anterior.optJSONObject(p) else (0 until anterior.length()).mapNotNull { anterior.optJSONObject(it) }.firstOrNull { it.optString("id") == meta.optString("id") }
             val destino = c ?: vaciaPista(meta)
             for (k in listOf("id", "nombre", "visible", "bloqueada", "opacidad")) if (meta.has(k)) destino.put(k, meta.get(k))
             nuevo.put(destino)
@@ -1725,23 +1719,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         }
         return destino
     }
-    private fun documentoPistaAnterior(texto: String): JSONObject {
-        val datos = JSONArray(texto)
-        val ultimoFormato = datos.optJSONObject(0)?.takeIf { it.optInt("bract_capas") == 1 }
-        if (ultimoFormato == null) {
-            val prototipo = documentoPista(editor.datosFotogramaVacio())
-            listaPista(prototipo).getJSONObject(0).put("trazos", datos)
-            return prototipo
-        }
-        val capas = listaPista(ultimoFormato)
-        require(capas.length() in 1..CapasDibujo.LIMITE_CAPAS)
-        for (i in 0 until capas.length()) {
-            val capa = capas.getJSONObject(i)
-            if (capa.optString("id").isEmpty()) capa.put("id", java.util.UUID.randomUUID().toString())
-        }
-        return ultimoFormato
-    }
-
     private fun prepararPistas(nuevos: MutableList<String>, guardadas: JSONArray?, activa: Int) {
         destinosNormalizados.clear()
         firmasNormalizadas.clear()
@@ -1751,16 +1728,13 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 for (i in 0 until guardadas.length()) pistas.add(metaPista(guardadas.getJSONObject(i)))
             } else {
                 for (texto in nuevos) {
-                    val capas = listaPista(documentoPistaAnterior(texto))
+                    val capas = listaPista(documentoPista(texto))
                     for (p in pistas.size until capas.length()) pistas.add(metaPista(capas.getJSONObject(p)))
                 }
             }
             require(pistas.isNotEmpty() && pistas.map { it.getString("id") }.distinct().size == pistas.size)
             pistaActiva = activa.coerceIn(pistas.indices)
-            val convertidos = nuevos.map {
-                if (guardadas == null) normalizarDocumentoPista(documentoPistaAnterior(it), porPosicion = true)
-                else normalizarPista(it)
-            }
+            val convertidos = nuevos.map { normalizarPista(it, guardadas == null) }
             require(convertidos.sumOf { it.length.toLong() } <= maxDatos)
             for (i in nuevos.indices) nuevos[i] = convertidos[i]
             formatoPistas = true
@@ -1782,69 +1756,22 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         while (vistas.size < nuevos.size) { vistas.add(null); vistasHD.add(null); miniaturasDatos.add(null) }
         while (vistas.size > nuevos.size) { vistas.removeAt(vistas.lastIndex); vistasHD.removeAt(vistasHD.lastIndex); miniaturasDatos.removeAt(miniaturasDatos.lastIndex) }
         for (n in nuevos.indices) if (anteriores.getOrNull(n) != nuevos[n]) invalidarCompuesta(n)
-        fallosVistasHD.clear(); miniPistas.clear(); datosPendientes = false; ordenActualPendiente = false
+        fallosVistasHD.clear(); miniPistas.clear(); datosPendientes = false
         ajustarPresupuestoHD(); activarIndice(destino, false); editor.modificado = true
         retirarMovimientosSinCapa(); programarFuentesMovimiento()
         refrescar(); programarCapas(80L); programarVistasPendientes(32L); programarVecino()
     }
-    private fun idsPistas(): List<String> = pistas.map { it.getString("id") }
-
     private fun moverPistaCompleta(origen: Int, destino: Int) {
-        if (!formatoPistas || operacionOrdenBloqueada()) return
-        val antes = EstadoOrdenCapas(idsPistas(), pistas[pistaActiva].getString("id"))
-        val despues = antes.mover(origen, destino) ?: return
-        if (aplicarOrdenPistas(despues)) historialOrdenCapas.registrar(antes, despues)
-        else aviso("No se pudo mover la capa")
-    }
-
-    private fun operacionOrdenBloqueada() =
-        enReproduccion || navegando || tocandoTira || dedoEnLienzo || ajustandoOpacidad ||
-            exportacionVideo != null || editor.operacionImagenPendiente()
-
-    private fun aplicarOrdenPistas(estado: EstadoOrdenCapas): Boolean {
-        if (operacionOrdenBloqueada() || estado.activa !in estado.ids) return false
-        val nuevas = ordenarCapasPorId(pistas, estado.ids) { it.getString("id") } ?: return false
-        val miniaturasReordenadas = ordenarCapasPorId(datosCapas, estado.ids, VistaCapaBract::id)
-            ?.map { it.copy(activa = it.id == estado.activa) }
-        val cambioSeleccion = pistas[pistaActiva].getString("id") != estado.activa
-        if (!editor.aplicarOrdenCapas(estado)) return false
-
-        pistas.clear()
-        pistas.addAll(nuevas)
-        pistaActiva = estado.ids.indexOf(estado.activa)
-        ordenActualPendiente = true
-        ultimoGestoCapas = SystemClock.uptimeMillis()
-        destinosNormalizados.clear()
-        cancelarPreparacionVecinos()
-        principal.removeCallbacks(actualizarMiniatura)
-        principal.removeCallbacks(guardarEnReposo)
-        // Las vistas compuestas anteriores no son válidas; conservar las miniaturas de capas reutilizables.
-        sesionVistas++
-        leyendoMiniaturas = false
-        codificandoMiniaturas = false
-        for (n in fotogramas.indices) {
-            vistas[n] = null
-            vistasHD[n] = null
-            miniaturasDatos[n] = null
-        }
-        fallosVistasHD.clear()
-        miniaturasFallidas.clear()
-        vistaPendiente = true
-        if (cambioSeleccion) miniPistas.clear()
-        limpiarCebolla()
-        provisionalMovimiento = null
-        mostrarMovimientoActual()
-        actualizarTituloPista()
-        if (miniaturasReordenadas != null && miniaturasReordenadas.isNotEmpty()) {
-            mostrarCapas(miniaturasReordenadas)
-        } else programarCapas(0L)
-        if (cambioSeleccion) {
-            // Actualizar solo las celdas que se preparan o vuelven a mostrarse.
-            actualizarCelda(indice)
-        }
-        if (datosPendientes) principal.postDelayed(guardarEnReposo, 650L)
-        programarVistasPendientes(650L)
-        return true
+        if (!formatoPistas || origen !in pistas.indices || destino !in pistas.indices || origen == destino) return
+        val ordenAnterior = pistas.toList(); val seleccionAnterior = pistaActiva
+        try {
+            capturarActual(false)
+            val elegida = pistas[origen].getString("id")
+            pistas.add(destino, pistas.removeAt(origen))
+            pistaActiva = pistas.indexOfFirst { it.getString("id") == elegida }
+            aplicarPistas(fotogramas.map { normalizarPista(it) })
+        } catch (e: Exception) { pistas.clear(); pistas.addAll(ordenAnterior); pistaActiva = seleccionAnterior; aviso(e.message ?: "No se pudo mover la animación") }
+        catch (_: OutOfMemoryError) { pistas.clear(); pistas.addAll(ordenAnterior); pistaActiva = seleccionAnterior; aviso("Memoria insuficiente") }
     }
     private fun crearPistaCompleta() {
         if (!listo()) return
@@ -1876,15 +1803,14 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if (!formatoPistas) { editor.elegirCapa(p); return }
         if (p !in pistas.indices || p == pistaActiva) return
         try {
+            capturarActual(false)
             if (!editor.elegirPistaSilenciosa(p)) return
             pistaActiva = p
-            ordenActualPendiente = true
-            editor.modificado = true
-            ultimoGestoCapas = SystemClock.uptimeMillis()
-            invalidarMiniPistas()
-            programarVistasPendientes(650L)
-            if (datosCapas.size == pistas.size) mostrarCapas(datosCapas.mapIndexed { i, capa -> capa.copy(activa = i == p) })
-            else programarCapas(0L)
+            for (i in tarjetasCapas.indices) tarjetasCapas[i].isSelected = i == p
+            controlesCapas()
+            fotogramas[indice] = normalizarPista(editor.datosFotograma().toString())
+            datosPendientes = false; editor.modificado = true
+            invalidarMiniPistas(); programarVecino(); programarVistasPendientes(500L); programarCapas(0L)
             actualizarTituloPista(); provisionalMovimiento=null; mostrarMovimientoActual()
         } catch (_: Exception) { aviso("No se pudo seleccionar la capa") }
         catch (_: OutOfMemoryError) { aviso("Memoria insuficiente") }
@@ -1926,9 +1852,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val n = ordenMiniaturas().firstOrNull { !miniPistas.containsKey(it) } ?: return false
         val datos = fotogramas[n]; val p = pistaActiva; val sesion = sesionVistas
         if (n == indice) {
-            miniPistas[n] = editor.miniaturaCapaActual(p); actualizarCelda(n); return true
+            miniPistas[n] = editor.vistasCapas().getOrNull(p)?.imagen; actualizarCelda(n); return true
         }
-        val iniciado = editor.solicitarVistaGuardada(datos, 96, pistas[p].getString("id"), false, movimientosPara(n)) { b ->
+        val iniciado = editor.solicitarVistaGuardada(datos, 96, p, false, movimientosPara(n)) { b ->
             if (sesion != sesionVistas || panel == null || fotogramas.getOrNull(n) != datos || pistaActiva != p || n == indice) return@solicitarVistaGuardada
             miniPistas[n] = b; actualizarCelda(n)
         }
@@ -1993,64 +1919,15 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }.show()
     }
 
-    private fun eliminarPistasVacias() {
-        if (!formatoPistas || !listo() || pistas.size <= 1) return
-        try {
-            capturarActual(false, false)
-            val ocupadas = HashSet<String>()
-            for (f in fotogramas) {
-                val cs = listaPista(documentoPista(f))
-                for (i in 0 until cs.length()) {
-                    val c = cs.getJSONObject(i)
-                    // Si el contenido es desconocido, conservarlo por seguridad.
-                    val trazos = c.optJSONArray("trazos")
-                    if (trazos == null || trazos.length() > 0) ocupadas.add(c.getString("id"))
-                }
-            }
-            ocupadas.addAll(tramosObjeto.values.map { it.capa })
-            val elegida = pistas[pistaActiva].getString("id")
-            val quitar = pistas.filter { it.getString("id") !in ocupadas && !it.optBoolean("bloqueada", false) }
-                .map { it.getString("id") }.toMutableSet()
-            if (quitar.size == pistas.size) quitar.remove(elegida)
-            if (quitar.isEmpty()) { aviso("No hay capas vacías que eliminar"); return }
-            val firma = firmaPistas()
-            val originales = fotogramas.toList()
-            AlertDialog.Builder(contexto).setTitle("Eliminar capas vacías")
-                .setMessage("Se quitarán ${quitar.size} capas sin dibujos en ningún fotograma. Las capas con dibujos y las bloqueadas se conservan.")
-                .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar") { _, _ ->
-                    if (!listo() || firma != firmaPistas() || datosPendientes || originales != fotogramas) {
-                        aviso("La animación cambió. Vuelve a comprobar las capas vacías."); return@setPositiveButton
-                    }
-                    val anteriores = pistas.toList(); val activaAnterior = pistaActiva
-                    try {
-                        pistas.removeAll { it.getString("id") in quitar }
-                        pistaActiva = pistas.indexOfFirst { it.getString("id") == elegida }.takeIf { it >= 0 }
-                            ?: activaAnterior.coerceAtMost(pistas.lastIndex)
-                        aplicarPistas(fotogramas.map { normalizarPista(it) })
-                    } catch (_: Exception) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("No se pudieron eliminar las capas") }
-                    catch (_: OutOfMemoryError) { pistas.clear(); pistas.addAll(anteriores); pistaActiva = activaAnterior; aviso("Memoria insuficiente") }
-                }.show()
-        } catch (_: Exception) { aviso("No se pudieron comprobar las capas vacías") }
-        catch (_: OutOfMemoryError) { aviso("Memoria insuficiente") }
-    }
-
     private fun menuCapas() {
         if (!formatoPistas || !listo()) return
-        val opciones = mutableListOf<Pair<String, () -> Unit>>(
-            "Renombrar capa" to ::propiedadesPista,
-            "Eliminar capa seleccionada" to { eliminarPistaCompleta(pistaActiva) },
-            "Eliminar capas vacías" to ::eliminarPistasVacias,
-            "Ajustes de piel de cebolla" to ::ajustesCebolla
-        )
-        if (historialOrdenCapas.deshacerDisponible(idsPistas())) {
-            opciones.add("Deshacer orden de capas" to { historialOrdenCapas.recorrer(idsPistas(), false, ::aplicarOrdenPistas) })
-        }
-        if (historialOrdenCapas.rehacerDisponible(idsPistas())) {
-            opciones.add("Rehacer orden de capas" to { historialOrdenCapas.recorrer(idsPistas(), true, ::aplicarOrdenPistas) })
-        }
         AlertDialog.Builder(contexto).setTitle("Capas de animación")
-            .setItems(opciones.map { it.first }.toTypedArray()) { _, n -> opciones[n].second() }
-            .setNegativeButton("Cancelar", null).show()
+            .setItems(arrayOf("Renombrar capa", "Ajustes de piel de cebolla")) { _, n ->
+                when (n) {
+                    0 -> propiedadesPista()
+                    1 -> ajustesCebolla()
+                }
+            }.setNegativeButton("Cancelar", null).show()
     }
 
     private fun propiedadesPista() {
@@ -2067,24 +1944,19 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
 
 
     private fun marcarDestinoCapa(destino: Int) {
-        if (destinoCapa == destino) return
-        tarjetasCapas.getOrNull(destinoCapa)?.foreground = null
         destinoCapa = destino
-        val origen = arrastreCapa?.origen ?: return
-        if (origen == destino) return
-        tarjetasCapas.getOrNull(destino)?.foreground = android.graphics.drawable.LayerDrawable(
-            arrayOf(android.graphics.drawable.ColorDrawable(gris))
-        ).apply {
-            setLayerHeight(0, dp(2))
-            setLayerGravity(0, (if (destino > origen) Gravity.TOP else Gravity.BOTTOM) or Gravity.FILL_HORIZONTAL)
+        for (i in tarjetasCapas.indices) {
+            tarjetasCapas[i].alpha = if (i == arrastreCapa?.origen) 0.45f else 1f
+            tarjetasCapas[i].isSelected = if (arrastreCapa != null) i == destino else datosCapas.getOrNull(i)?.activa == true
         }
     }
 
-    private fun destinoPorPosicion(y: Float): Int {
+    private fun destinoPorPosicion(x: Float): Int {
         val scroll = scrollCapas ?: return -1
-        if (tarjetasCapas.isEmpty()) return -1
-        val visible = ((y + scroll.scrollY) / pasoTarjetaCapaUI()).toInt()
-        return tarjetasCapas.lastIndex - visible.coerceIn(tarjetasCapas.indices)
+        val centro = x + scroll.scrollY
+        return tarjetasCapas.indices.minByOrNull { i ->
+            kotlin.math.abs(tarjetasCapas[i].top + tarjetasCapas[i].height / 2f - centro)
+        } ?: -1
     }
 
     private val avanzarArrastreCapa = object : Runnable {
@@ -2092,91 +1964,70 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         override fun run() {
             val scroll = scrollCapas ?: return
             if (arrastreCapa == null || !sobreCapas) return
-            val borde = minOf(dp(30), scroll.height / 3).coerceAtLeast(1)
-            val intensidad = when {
-                posicionArrastre < borde -> (posicionArrastre - borde) / borde
-                posicionArrastre > scroll.height - borde -> (posicionArrastre - scroll.height + borde) / borde
-                else -> 0f
-            }.coerceIn(-1f, 1f)
-            val ahora = SystemClock.uptimeMillis()
-            val ms = (ahora - ultimoAvanceCapa).coerceIn(8L, 32L)
-            ultimoAvanceCapa = ahora
-            val paso = (dp(430) * intensidad * ms / 1000f).roundToInt()
+            val borde = dp(32)
+            val paso = when {
+                posicionArrastre < borde -> -dp(9)
+                posicionArrastre > scroll.height - borde -> dp(9)
+                else -> 0
+            }
             if (paso != 0) {
                 scroll.scrollBy(0, paso)
                 marcarDestinoCapa(destinoPorPosicion(posicionArrastre))
             }
-            scroll.postOnAnimation(this)
+            principal.postDelayed(this, 24L)
         }
     }
 
     private fun terminarArrastreCapa() {
-        scrollCapas?.removeCallbacks(avanzarArrastreCapa)
-        tarjetasCapas.getOrNull(arrastreCapa?.origen ?: -1)?.alpha = 1f
-        marcarDestinoCapa(-1)
+        principal.removeCallbacks(avanzarArrastreCapa)
         arrastreCapa = null; sobreCapas = false
-        ultimoGestoCapas = SystemClock.uptimeMillis()
+        marcarDestinoCapa(-1)
         controlesCapas()
-        if (datosPendientes) {
-            principal.removeCallbacks(guardarEnReposo)
-            principal.postDelayed(guardarEnReposo, 650L)
-        }
+        programarCapas(0L)
     }
 
     private fun iniciarArrastreCapa(v: View, origen: Int): Boolean {
         if (!capasDisponibles() || datosCapas.size < 2 || !v.isAttachedToWindow) return false
         val arrastre = ArrastreCapa(indice, origen)
         arrastreCapa = arrastre
-        val tarjeta = tarjetasCapas[origen]
-        val clip = android.content.ClipData.newPlainText("Capa", "")
-        val iniciado = v.startDragAndDrop(clip, View.DragShadowBuilder(tarjeta), arrastre, 0)
+        principal.removeCallbacks(actualizarCapas)
+        cancelarPreparacionVecinos()
+        principal.removeCallbacks(cargarVistasPendientes)
+        val clip = android.content.ClipData.newPlainText("Capa", origen.toString())
+        val sombra = View.DragShadowBuilder(v)
+        val iniciado = if (android.os.Build.VERSION.SDK_INT >= 24) v.startDragAndDrop(clip, sombra, arrastre, 0)
+        else @Suppress("DEPRECATION") v.startDrag(clip, sombra, arrastre, 0)
         if (!iniciado) terminarArrastreCapa()
-        else {
-            principal.removeCallbacks(actualizarCapas)
-            principal.removeCallbacks(actualizarMiniatura)
-            principal.removeCallbacks(guardarEnReposo)
-            cancelarPreparacionVecinos()
-            principal.removeCallbacks(cargarVistasPendientes)
-            tarjeta.alpha = 0.55f
-        }
+        else marcarDestinoCapa(origen)
         return iniciado
     }
 
     private fun eventoArrastreCapa(e: android.view.DragEvent): Boolean {
         val arrastre = e.localState as? ArrastreCapa ?: return false
         if (e.action == android.view.DragEvent.ACTION_DRAG_ENDED) {
-            if (arrastreCapa === arrastre) {
-                terminarArrastreCapa()
-                if (datosPendientes) programarCapas(650L)
-                programarVistasPendientes(650L)
-            }
+            if (arrastreCapa === arrastre) terminarArrastreCapa()
             return true
         }
         if (arrastreCapa !== arrastre || arrastre.fotograma != indice || enReproduccion || navegando) return false
         when (e.action) {
             android.view.DragEvent.ACTION_DRAG_STARTED -> return true
             android.view.DragEvent.ACTION_DRAG_ENTERED, android.view.DragEvent.ACTION_DRAG_LOCATION -> {
-                posicionArrastre = e.y
+                sobreCapas = true; posicionArrastre = e.y
                 marcarDestinoCapa(destinoPorPosicion(e.y))
-                if (!sobreCapas) {
-                    sobreCapas = true
-                    ultimoAvanceCapa = SystemClock.uptimeMillis()
-                    scrollCapas?.postOnAnimation(avanzarArrastreCapa)
-                }
+                principal.removeCallbacks(avanzarArrastreCapa)
+                principal.post(avanzarArrastreCapa)
             }
             android.view.DragEvent.ACTION_DRAG_EXITED -> {
                 sobreCapas = false
-                scrollCapas?.removeCallbacks(avanzarArrastreCapa)
+                principal.removeCallbacks(avanzarArrastreCapa)
                 marcarDestinoCapa(-1)
             }
             android.view.DragEvent.ACTION_DROP -> {
                 val destino = destinoPorPosicion(e.y)
                 if (destino !in datosCapas.indices || editor.operacionImagenPendiente()) return false
+                if (destino != arrastre.origen) { if (formatoPistas) moverPistaCompleta(arrastre.origen, destino) else aviso("Formato anterior: no se pudo reordenar toda la animación") }
                 terminarArrastreCapa()
-                if (destino != arrastre.origen) {
-                    if (formatoPistas) moverPistaCompleta(arrastre.origen, destino)
-                    else editor.reordenarCapaDesdeTira(arrastre.origen, destino)
-                } else if (datosPendientes) programarCapas(650L)
+                programarVistasPendientes(32L); programarVecino()
             }
         }
         return true
@@ -2209,6 +2060,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private fun ejecutarCapa(accion: () -> Unit) {
         if (!capasDisponibles()) return
         accion()
+        programarCapas(0L)
     }
 
     private fun mostrarPanelCapas(abrir: Boolean) {
@@ -2262,22 +2114,17 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         eliminarCapa = control("−", "Eliminar capa seleccionada") {
             ejecutarCapa { eliminarPistaCompleta(pistaActiva) }
         }.apply { textSize = 18f }
-        capaAnterior = control("↓", "Mover capa hacia el fondo") { ejecutarCapa { if (formatoPistas) moverPistaCompleta(pistaActiva, pistaActiva - 1) else editor.moverCapaDesdeTira(-1) } }
-        capaSiguiente = control("↑", "Mover capa hacia el frente") { ejecutarCapa { if (formatoPistas) moverPistaCompleta(pistaActiva, pistaActiva + 1) else editor.moverCapaDesdeTira(1) } }
         ajustesCapas = control("⋯", "Ajustes de capas") { ejecutarCapa { menuCapas() } }
         contenedor.addView(encabezado)
         tiraCapas = LinearLayout(contexto).apply {
             orientation = LinearLayout.VERTICAL
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        scrollCapas = DesplazamientoCapas(contexto, gris).apply {
+        scrollCapas = android.widget.ScrollView(contexto).apply {
             isFillViewport = false
-            contentDescription = "Capas. Toca para seleccionar, desliza para recorrer o mantén pulsado para reordenar."
-            alContacto = { tocando ->
-                tocandoCapas = tocando
-                ultimoGestoCapas = SystemClock.uptimeMillis()
-            }
-            setOnScrollChangeListener { _, _, _, _, _ -> ultimoGestoCapas = SystemClock.uptimeMillis() }
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            contentDescription = "Capas: toca para editar; mantén pulsado y arrastra arriba o abajo"
             setOnDragListener { _, evento -> eventoArrastreCapa(evento) }
             visibility = View.GONE
             addView(requireNotNull(tiraCapas), FrameLayout.LayoutParams(-1, -2))
@@ -2289,9 +2136,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val habilitado = capasDisponibles()
         crearCapa?.isEnabled = habilitado && (!formatoPistas || pistas.size < CapasDibujo.LIMITE_CAPAS)
         ajustesCapas?.isEnabled = habilitado
-        val activa = datosCapas.indexOfFirst { it.activa }
-        capaAnterior?.isEnabled = habilitado && activa > 0
-        capaSiguiente?.isEnabled = habilitado && activa >= 0 && activa < datosCapas.lastIndex
         eliminarCapa?.isEnabled = habilitado && formatoPistas && pistas.size > 1 &&
                 pistas.getOrNull(pistaActiva)?.optBoolean("bloqueada", false) == false
         for (tarjeta in tarjetasCapas) tarjeta.isEnabled = habilitado
@@ -2301,18 +2145,16 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         for (b in botonesCebolla) b.isEnabled = habilitado && formatoPistas
     }
 
-    private fun mostrarCapas(instantanea: List<VistaCapaBract>? = null) {
+    private fun mostrarCapas() {
         val fila = tiraCapas ?: return
-        val nuevas = instantanea ?: try { editor.vistasCapas() }
+        val nuevas = try { editor.vistasCapas() }
         catch (_: OutOfMemoryError) { return }
         catch (_: Exception) { return }
         val cambioFotograma = capasFotograma != indice
-        val anteriores = datosCapas
-        val reconstruir = tarjetasCapas.size != nuevas.size
         capasFotograma = indice
         datosCapas = nuevas
         actualizarTituloPista()
-        if (reconstruir) {
+        if (tarjetasCapas.size != nuevas.size) {
             fila.removeAllViews()
             tarjetasCapas.clear(); imagenesCapas.clear(); nombresCapas.clear()
             ojosCapas.clear(); candadosCapas.clear(); opacidadesCapas.clear(); porcentajesCapas.clear(); ajustandoOpacidad = false; botonesCebolla.clear()
@@ -2410,7 +2252,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                     // Una sola fila por capa: los controles conservan sus listeners.
                     val superior = LinearLayout(contexto).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                     val asa = TextView(contexto).apply { text = "☰"; textSize = 12f; setTextColor(gris); gravity = Gravity.CENTER; contentDescription = "Arrastrar capa" }
-                    asa.setOnClickListener { ejecutarCapa { seleccionarPistaCompleta(i) } }
                     asa.setOnLongClickListener { iniciarArrastreCapa(this, i) }
                     superior.addView(asa, LinearLayout.LayoutParams(dp(20), -1))
                     superior.addView(imagen, LinearLayout.LayoutParams(dp(24), dp(24)))
@@ -2436,7 +2277,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         }
         for (i in nuevas.indices) {
             val capa = nuevas[i]
-            if (!reconstruir && anteriores.getOrNull(i) == capa) continue
             tarjetasCapas[i].isSelected = capa.activa
             tarjetasCapas[i].contentDescription = "Capa ${i + 1}: ${capa.nombre}" +
                     (if (capa.visible) "" else ", oculta") + (if (capa.bloqueada) ", bloqueada" else "")
@@ -2505,7 +2345,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         }
         val nuevo = LinearLayout(contexto).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(fondo)
-            setPadding(dp(3), dp(1), dp(3), dp(1))
+            setPadding(dp(4), dp(2), dp(4), dp(2))
         }
         val cuerpoTiempo = LinearLayout(contexto).apply { orientation = LinearLayout.VERTICAL }
         val herramientas = fila()
@@ -2661,10 +2501,10 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         marcoTira.addView(requireNotNull(centroIndicador), FrameLayout.LayoutParams(dp(2), dp(10), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        cuerpoTiempo.addView(marcoTira, LinearLayout.LayoutParams(-1, dp(altoFotogramaUI + 2)))
-        motorAudio.montarPanel(cuerpoTiempo)
+        cuerpoTiempo.addView(marcoTira, LinearLayout.LayoutParams(-1, dp(altoFotogramaUI + 6)))
         barraObjeto = BarraObjeto().apply { visibility = View.GONE }
         cuerpoTiempo.addView(requireNotNull(barraObjeto), LinearLayout.LayoutParams(-1, dp(26)))
+        motorAudio.montarPanel(cuerpoTiempo)
         tira?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> barraObjeto?.invalidate(); motorAudio.invalidarBarrasAudio() }
         montarCapas(cuerpoTiempo)
         raiz.addView(nuevo, LinearLayout.LayoutParams(-1, -2))
@@ -3230,9 +3070,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         @androidx.annotation.MainThread
         override fun run() {
             if (panel == null || enReproduccion || !datosPendientes) return
-            if (navegando || tocandoTira || esperaEdicion() || tocandoCapas || arrastreCapa != null || ajustandoOpacidad ||
-                SystemClock.uptimeMillis() - ultimoGestoCapas < 600L ||
-                SystemClock.uptimeMillis() - ultimoDesplazamiento < 150L || !editor.enReposoParaVistas()) {
+            if (navegando || tocandoTira || esperaEdicion() || SystemClock.uptimeMillis() - ultimoDesplazamiento < 150L || !editor.enReposoParaVistas()) {
                 principal.postDelayed(this, 200L)
                 return
             }
@@ -3241,7 +3079,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 if (indice in fotogramas.indices) {
                     fotogramas[indice] = recibirDatosPista(datos); actualizarTituloPista()
                     datosPendientes = false
-                    ordenActualPendiente = false
                     fuenteEditada()
                     sincronizarCebolla()
                 }
@@ -3258,7 +3095,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private fun programarCodificacion() {
         if (panel == null || codificandoMiniaturas) return
         val lote = vistas.indices.asSequence().filter { i ->
-            i !in vistasConObjetosPlay && miniaturasDatos[i] == null && (i != indice || !vistaPendiente)
+            miniaturasDatos[i] == null && (i != indice || !vistaPendiente)
         }.mapNotNull { i ->
             vistasHD[i]?.takeUnless { fallosCodificacion.containsKey(it) }
                 ?: vistas[i]?.takeUnless { fallosCodificacion.containsKey(it) }
@@ -3408,13 +3245,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private fun programarVistasPendientes(demora: Long = 100L) {
         sincronizarCebolla()
         principal.removeCallbacks(cargarVistasPendientes)
-        if (panel != null && !enReproduccion) {
-            principal.postDelayed(cargarVistasPendientes, demora)
-            if (requiereCapasSeparadas()) {
-                principal.removeCallbacks(prepararPlayEnReposo)
-                principal.postDelayed(prepararPlayEnReposo, maxOf(demora, 350L))
-            }
-        }
+        if (panel != null && !enReproduccion) principal.postDelayed(cargarVistasPendientes, demora)
     }
 
     private val cargarVistasPendientes: Runnable = object : Runnable {
@@ -3423,7 +3254,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             if (panel == null || enReproduccion || exportacionVideo != null || !lienzo.isAttachedToWindow ||
                 lienzo.windowVisibility != View.VISIBLE) return
             // Evitar competir con el primer trazo por CPU o actualizaciones de ImageView.
-            if (dedoEnLienzo || navegando || tocandoTira || tocandoCapas || arrastreCapa != null || ajustandoOpacidad) {
+            if (dedoEnLienzo || navegando || tocandoTira || ajustandoOpacidad) {
                 principal.postDelayed(this, 250L)
                 return
             }
@@ -3448,7 +3279,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             try {
                 if (vistaPendiente || vistas[indice] == null) {
                     actualizarVistaActual(SystemClock.uptimeMillis() >= pausaVistasHDHasta)
-                    if (formatoPistas && pistas.size > 1) { miniPistas[indice] = editor.miniaturaCapaActual(pistaActiva); actualizarCelda(indice) }
+                    if (formatoPistas && pistas.size > 1) { miniPistas[indice] = editor.vistasCapas().getOrNull(pistaActiva)?.imagen; actualizarCelda(indice) }
                     if (!vistaPendiente && vistas[indice] != null) editor.modificado = true
                 }
                 // Priorizar la vista de reproducción y derivar de ella la miniatura.
@@ -3466,7 +3297,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 if (vecino != null) {
                     val datos = fotogramas[vecino]
                     val igual = fotogramas.indices.firstOrNull {
-                        it != vecino && vistasHD[it] != null && fotogramas[it] == datos && movimientosPara(it) == movimientosPara(vecino) &&
+                        it != vecino && vistasHD[it] != null && fotogramas[it] == datos && movimientosPara(it).mismaPoseRig(movimientosPara(vecino)) &&
                                 (it != indice || !datosPendientes)
                     }
                     val sesion = sesionVistas
@@ -3484,7 +3315,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                     }
                     if (igual != null) publicar(vistasHD[igual])
                     else if (!editor.solicitarVistaGuardada(datos, ladoHD.coerceAtLeast(1), null,
-                            kotlin.math.abs(vecino - indice) <= 1, movimientosPara(vecino), idsPistas(), publicar) && !editor.preparandoRaster()) {
+                            kotlin.math.abs(vecino - indice) <= 1, movimientosPara(vecino), publicar) && !editor.preparandoRaster()) {
                         fallosVistasHD.add(datos)
                     }
                     // Dejar espacio para la entrada táctil entre reconstrucciones completas.
@@ -3497,7 +3328,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 }
                 if (faltante != null) {
                     val datos = fotogramas[faltante]; val sesion = sesionVistas
-                    if (!editor.solicitarVistaGuardada(datos, ladoVista, null, false, movimientosPara(faltante), idsPistas()) { b ->
+                    if (!editor.solicitarVistaGuardada(datos, ladoVista, null, false, movimientosPara(faltante)) { b ->
                             if (sesion != sesionVistas || panel == null || fotogramas.getOrNull(faltante) != datos ||
                                 (faltante == indice && datosPendientes)) return@solicitarVistaGuardada
                             miniaturasFallidas.add(faltante)
@@ -3612,12 +3443,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             fotogramas[indice] = recibirDatosPista(editor.datosFotograma()); actualizarTituloPista()
             datosPendientes = false
             fuenteEditada()
-        } else if (ordenActualPendiente && indice in fotogramas.indices) {
-            // La próxima navegación puede guardar el documento vivo en la caché.
-            // Asociarlo a la versión con el orden correcto, nunca a su clave anterior.
-            fotogramas[indice] = destinoEditable(indice)
         }
-        ordenActualPendiente = false
         principal.removeCallbacks(actualizarMiniatura)
         principal.removeCallbacks(guardarEnReposo)
         if (capturarMiniatura) {
@@ -3873,17 +3699,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private data class SolicitudPlay(val datos: String, val posicion: Int)
     private data class EntradaPlay(val id: String, val opacidad: Int,
                                    val matriz: android.graphics.Matrix?, val fuente: Bitmap?, val clave: String?)
-    private data class ClavePlay(
-        val fotogramas: List<String>,
-        val capas: List<String>,
-        val movimientos: String,
-        val fuentes: Map<FuenteClave, Bitmap>,
-        val capasConObjetos: Set<String>
-    )
-
-    private data class EscenasPreparadas(val clave: ClavePlay, val escenas: List<List<CapaPlayBract>>)
-
-    private class PreparacionPlay(val clave: ClavePlay, val presupuesto: Long) {
+    private class PreparacionPlay(val presupuesto: Long) {
         val planes = ArrayList<List<EntradaPlay>>()
         val solicitudes = LinkedHashMap<String, SolicitudPlay>()
         val imagenes = HashMap<String, Bitmap>()
@@ -3892,94 +3708,37 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     }
     private var preparacionPlay: PreparacionPlay? = null
     private var escenasPlay: List<List<CapaPlayBract>>? = null
-    private var escenasPreparadas: EscenasPreparadas? = null
-    private var preparacionEnReposoFallida: ClavePlay? = null
-    private val vistasConObjetosPlay = HashSet<Int>()
-
-    fun objetosHorneadosEnPlay(): Boolean = fotogramaObjetoVisible(true) in vistasConObjetosPlay
-
-    private fun requiereCapasSeparadas(): Boolean {
-        if (tramosObjeto.isEmpty()) return false
-        val frente = pistas.lastOrNull { it.optBoolean("visible", true) && it.optInt("opacidad", 100) > 0 }
-            ?.optString("id") ?: return false
-        return tramosObjeto.values.any { it.capa != frente && opacidadTramoObjeto(it.capa) > 0 }
-    }
-
-    private fun clavePlay(): ClavePlay = ClavePlay(
-        fotogramas.toList(), pistas.map(JSONObject::toString), serializarMovimientos().toString(),
-        fuentesMovimiento.toMap(), tramosObjeto.values.map { it.capa }.toSet()
-    )
-
-    private fun iniciarPreparacionPlay(clave: ClavePlay) {
-        val presupuesto = minOf(24L * MemoriaBract.MIB, presupuestoHD,
-            (MemoriaBract.disponible() - MemoriaBract.margen - 2L * editor.bytesFuenteMovimiento()).coerceAtLeast(0L))
-        preparacionPlay = PreparacionPlay(clave, presupuesto)
-    }
-
-    private fun cederPreparacionPlay(): Boolean =
-        dedoEnLienzo || navegando || tocandoTira || tocandoCapas || arrastreCapa != null ||
-            ajustandoOpacidad || datosPendientes || exportacionVideo != null ||
-            motorAudio.importandoAudio || editor.operacionImagenPendiente() ||
-            SystemClock.uptimeMillis() < aperturaHasta || esperaEdicion()
-
-    private val prepararPlayEnReposo = object : Runnable {
-        override fun run() {
-            if (panel == null || enReproduccion || !requiereCapasSeparadas() || !motorHuesos.deformacion.vacio() || !lienzo.isAttachedToWindow ||
-                lienzo.windowVisibility != View.VISIBLE) return
-            if (cederPreparacionPlay() || hayFuentesPendientes()) {
-                principal.postDelayed(this, 350L)
-                return
-            }
-            val clave = clavePlay()
-            if (escenasPreparadas?.clave == clave || preparacionPlay?.clave == clave ||
-                preparacionEnReposoFallida == clave) return
-            escenasPreparadas = null
-            iniciarPreparacionPlay(clave)
-            principal.removeCallbacks(prepararPlayContinuo)
-            principal.post(prepararPlayContinuo)
-        }
-    }
 
     private fun soltarPlayContinuo() {
         principal.removeCallbacks(prepararPlayContinuo)
         lienzo.removeCallbacks(pasoReproduccion)
         preparacionPlay = null
         escenasPlay = null
-        for (n in vistasConObjetosPlay) if (n in vistasHD.indices) vistasHD[n] = null
-        vistasConObjetosPlay.clear()
         editor.mostrarEscenaPlay(null)
         // No reciclar: el RenderThread puede seguir usando la última imagen.
     }
 
     private fun iniciarPlayContinuo(): Boolean {
-        // La vista suave compone capas con matrices; la malla se reproduce con fotogramas preparados.
-        if (!formatoPistas || (movimientos.isEmpty() && !requiereCapasSeparadas()) ||
-            fuentesFallidas.isNotEmpty() || !motorHuesos.deformacion.vacio()) return false
-        val clave = clavePlay()
-        val preparada = escenasPreparadas
+        if (!formatoPistas || movimientos.isEmpty() || fuentesFallidas.isNotEmpty()) return false
+        val presupuesto = minOf(24L * MemoriaBract.MIB, presupuestoHD,
+            (MemoriaBract.disponible() - MemoriaBract.margen - 2L * editor.bytesFuenteMovimiento()).coerceAtLeast(0L))
+        // Un proyecto compuesto solo por fuentes ya disponibles no necesita
+        // crear imágenes nuevas, incluso si su presupuesto adicional es cero.
+        preparacionPlay = PreparacionPlay(presupuesto)
+        preparando = true
         cursor = 0
         editorDesplazado = false
-        if (preparada?.clave == clave) {
-            escenasPlay = preparada.escenas
-            iniciarReproduccion()
-            return true
-        }
-        escenasPreparadas = null
-        if (preparacionPlay?.clave != clave) iniciarPreparacionPlay(clave)
-        preparando = true
         refrescar()
-        principal.removeCallbacks(prepararPlayContinuo)
         principal.post(prepararPlayContinuo)
         return true
     }
 
     private fun prepararPlanPlay(p: PreparacionPlay, n: Int) {
-        val datos = p.clave.fotogramas[n]
+        val datos = fotogramas[n]
         val lista = listaPista(documentoPista(datos))
         val porId = HashMap<String, Pair<Int, JSONObject>>()
         for (i in 0 until lista.length()) lista.optJSONObject(i)?.let { porId[it.optString("id")] = i to it }
         val entradas = ArrayList<EntradaPlay>()
-        val capasConObjetos = p.clave.capasConObjetos
         for (meta in pistas) {
             val id = meta.optString("id")
             val alpha = meta.optInt("opacidad",100).coerceIn(0,100)
@@ -3993,14 +3752,10 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             if (trazos == null || trazos.length() == 0) {
                 // El origen se hereda únicamente si no hay dibujo propio.
                 if (fuente != null && !fuente.isRecycled) entradas.add(EntradaPlay(id,alpha,null,fuente,null))
-                else if (id in capasConObjetos) entradas.add(EntradaPlay(id,alpha,null,null,null))
                 continue
             }
             // Un vaciado explícito no debe volver a mostrar la fuente heredada.
-            if ((0 until trazos.length()).all { trazos.optJSONObject(it)?.optString("tipo") == "vacio_animado" }) {
-                if (id in capasConObjetos) entradas.add(EntradaPlay(id,alpha,null,null,null))
-                continue
-            }
+            if ((0 until trazos.length()).all { trazos.optJSONObject(it)?.optString("tipo") == "vacio_animado" }) continue
             val matriz = editor.matrizCapaPlay(c?.optJSONObject("transformacion"))
             if (fuente != null && !fuente.isRecycled && pista?.origenEn(n) == n && matriz.isIdentity) {
                 entradas.add(EntradaPlay(id,alpha,null,fuente,null)); continue
@@ -4017,13 +3772,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     }
 
     private fun fallbackPlayContinuo() {
-        if (!preparando) {
-            preparacionEnReposoFallida = preparacionPlay?.clave
-            preparacionPlay = null
-            principal.removeCallbacks(prepararPlayContinuo)
-            return
-        }
         soltarPlayContinuo()
+        if (!preparando) return
         preparando = false
         aviso("Reproducción normal: no se pudo preparar la vista suave")
         iniciarPreparacionDiscreta()
@@ -4032,17 +3782,12 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     private val prepararPlayContinuo: Runnable = object : Runnable {
         override fun run() {
             val p = preparacionPlay ?: return
-            if (panel == null || !lienzo.isAttachedToWindow || reproduciendo ||
-                lienzo.windowVisibility != View.VISIBLE) return
-            if (!preparando && cederPreparacionPlay()) {
-                principal.postDelayed(this, 240L)
-                return
-            }
+            if (!preparando || panel == null || !lienzo.isAttachedToWindow) return
             try {
-                if (p.planes.size < p.clave.fotogramas.size) {
+                if (p.planes.size < fotogramas.size) {
                     prepararPlanPlay(p,p.planes.size)
-                    if (preparando) etiqueta?.text = "Preparando movimiento ${p.planes.size}/${fotogramas.size}"
-                    principal.postDelayed(this, if (preparando) 1L else 16L)
+                    etiqueta?.text = "Preparando movimiento ${p.planes.size}/${fotogramas.size}"
+                    principal.postDelayed(this,1L)
                     return
                 }
                 if (p.lado == 0) {
@@ -4055,20 +3800,11 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 }
                 val pendiente = p.solicitudes.entries.firstOrNull { it.key !in p.imagenes }
                 if (pendiente == null) {
-                    if (!preparando && p.clave != clavePlay()) {
-                        preparacionPlay = null
-                        programarVistasPendientes(350L)
-                        return
-                    }
-                    val escenas = p.planes.map { lista -> lista.map { e ->
-                        CapaPlayBract(e.id, e.fuente ?: e.clave?.let { requireNotNull(p.imagenes[it]) }, e.opacidad, e.matriz)
+                    escenasPlay = p.planes.map { lista -> lista.map { e ->
+                        CapaPlayBract(e.id, e.fuente ?: requireNotNull(p.imagenes[requireNotNull(e.clave)]),e.opacidad,e.matriz)
                     } }
-                    escenasPreparadas = EscenasPreparadas(p.clave, escenas)
                     preparacionPlay = null
-                    if (preparando) {
-                        escenasPlay = escenas
-                        iniciarReproduccion()
-                    }
+                    iniciarReproduccion()
                     return
                 }
                 if (editor.preparandoRaster()) { principal.postDelayed(this,32L); return }
@@ -4077,16 +3813,16 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 }
                 val (clave,solicitud) = pendiente
                 val iniciado = editor.solicitarCapaPlay(solicitud.datos,solicitud.posicion,p.lado) { b ->
-                    if (preparacionPlay !== p || panel == null) return@solicitarCapaPlay
+                    if (preparacionPlay !== p || !preparando || panel == null) return@solicitarCapaPlay
                     if (b == null || b.isRecycled || p.bytes + b.allocationByteCount > p.presupuesto) {
                         fallbackPlayContinuo(); return@solicitarCapaPlay
                     }
                     try {
                         p.bytes += b.allocationByteCount.toLong()
                         b.prepareToDraw(); p.imagenes[clave] = b
-                        if (preparando) etiqueta?.text = "Preparando capas ${p.imagenes.size}/${p.solicitudes.size}"
+                        etiqueta?.text = "Preparando capas ${p.imagenes.size}/${p.solicitudes.size}"
                         principal.removeCallbacks(prepararPlayContinuo)
-                        principal.postDelayed(prepararPlayContinuo, if (preparando) 1L else 16L)
+                        principal.postDelayed(prepararPlayContinuo,1L)
                     } catch (_: OutOfMemoryError) { fallbackPlayContinuo() }
                     catch (_: Exception) { fallbackPlayContinuo() }
                 }
@@ -4142,7 +3878,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if (!listo() || editor.preparandoRaster()) { aviso("El editor está preparando un fotograma"); return }
         val cancelado=java.util.concurrent.atomic.AtomicBoolean(false)
         val datos: List<String>
-        val ordenCapas: List<String>
         val objetos: List<ObjetoVideoBract>
         val antiguos: Map<String,PistaMovimiento>
         val rigExportacion = MotorHuesos()
@@ -4150,8 +3885,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val fuentes: Map<FuenteClave,Bitmap>
         try {
             capturarActual(false,false)
-            datos = fotogramas.toList()
-            ordenCapas = idsPistas()
+            datos=fotogramas.indices.map { destinoEditable(it) }
             objetos=tramosObjeto.values.map { o ->
                 val copia=TramoObjetoBract(o.id,o.capa,o.nombre,o.inicio,o.fin,o.x,o.y,o.png,o.imagen)
                 copia.claves.clear(); copia.claves.putAll(o.claves)
@@ -4160,7 +3894,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }
             antiguos=movimientos.mapValues { (_,p) -> PistaMovimiento(p.origen,p.curva,java.util.TreeMap(p.claves),java.util.TreeMap(p.tramos)) }
             rigExportacion.cargar(motorHuesos.json(),fotogramas.size)
-            rigExportacion.deformacion.cargar(motorHuesos.deformacion.json(),rigExportacion)
             fuentes=HashMap(fuentesMovimiento)
         } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para exportar"); return }
         catch (e: Exception) { aviso(e.message ?: "No se pudo preparar el video"); return }
@@ -4202,7 +3935,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }
         }
         val renderVideo = try {
-            editor.crearRenderVideo(ordenCapas)
+            editor.crearRenderVideo()
         } catch (_: OutOfMemoryError) {
             terminar("Memoria insuficiente. Prueba 720p", null)
             return
@@ -4222,8 +3955,8 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                             val n=(i.toLong()*fpsOrigen/fpsSalida).toInt().coerceIn(0,datos.lastIndex)
                             val tiempo=n.toFloat()
                             val poses=LinkedHashMap<String,MovimientoCapaBract>()
-                            for ((id,p) in antiguos) p.pose(tiempo)?.let { poses[id]=MovimientoCapaBract(rigExportacion.pose(id,n,dimensionesRig.first,dimensionesRig.second) ?: it,fuentes[FuenteClave(id,p.origenEn(n))],rigExportacion.malla(id,n)) }
-                            render.render(datos[n],b,poses,objetos,n,tiempo)
+                            for ((id,p) in antiguos) p.pose(tiempo)?.let { poses[id]=MovimientoCapaBract(rigExportacion.pose(id,n,dimensionesRig.first,dimensionesRig.second) ?: it,fuentes[FuenteClave(id,p.origenEn(n))]) }
+                            render.render(datos[n],b,conMallas(poses,rigExportacion,n),objetos,n,tiempo)
                         }, avance={ n -> if(n==total || n%maxOf(1,fpsSalida/4)==0) ui.post {
                             if(ventana.isShowing && !cancelado.get()) {
                                 val porcentaje=(n.toLong()*100/total).toInt().coerceAtMost(99)
@@ -4264,19 +3997,10 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if(motorAudio.calculandoOndas) motorAudio.cancelarOndasAudio()
         if(motorAudio.hayAudio) motorAudio.prepararAudioPlay()
         if (iniciarPlayContinuo()) return
-        principal.removeCallbacks(prepararPlayContinuo)
-        preparacionPlay = null
         iniciarPreparacionDiscreta()
     }
 
     private fun iniciarPreparacionDiscreta() {
-        // Con memoria limitada, componer los objetos en su capa en las poses discretas.
-        if (requiereCapasSeparadas()) {
-            for (o in tramosObjeto.values) for (n in (o.inicio + 1)..minOf(o.fin, vistasHD.lastIndex)) {
-                vistasConObjetosPlay.add(n)
-                vistasHD[n] = null
-            }
-        }
         if (vistasHD.all { it != null }) {
             iniciarReproduccion()
             return
@@ -4316,15 +4040,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 // Una sola reconstrucción por iteración para ceder el hilo a la interfaz.
                 editorDesplazado = true
                 if (!cargarIndice(cursor)) { detener(); return }
-                if (cursor in vistasConObjetosPlay) {
-                    val hd = editor.capturarVistaFotograma(ladoHD.coerceAtLeast(1), cursor)
-                    hd.prepareToDraw()
-                    vistasHD[cursor] = hd
-                } else {
-                    val hd = capturarHD(cursor)
-                    if (vistas[cursor] == null) vistas[cursor] = DatosLineaTiempo.reducirVista(hd, ladoVista)
-                    programarCodificacion()
-                }
+                val hd = capturarHD(cursor)
+                if (vistas[cursor] == null) vistas[cursor] = DatosLineaTiempo.reducirVista(hd, ladoVista)
+                programarCodificacion()
                 actualizarCelda(cursor)
                 cursor++
                 etiqueta?.text = "Preparando $cursor/${fotogramas.size}"
@@ -4362,7 +4080,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 // Evitar deriva: partir siempre del tiempo transcurrido real.
                 val poses = LinkedHashMap<String, PoseClaveBract>()
                 for ((id,pista) in movimientos) poseHueso(id,cursor,pista)?.let { poses[id]=it }
-                editor.mostrarEscenaPlay(escenas[cursor],poses)
+                editor.mostrarEscenaPlay(escenas[cursor],conMallas(poses,motorHuesos,cursor))
             }
             if (cursor != ultimoMostrado) {
                 val anterior = ultimoMostrado
@@ -4374,17 +4092,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                 actualizarCelda(cursor)
                 if (tramosObjeto.isNotEmpty()) lienzo.invalidate()
             }
-            val interpolando = cursor !in vistasConObjetosPlay && tramosObjeto.values.any { o ->
-                cursor > o.inicio && cursor < o.fin && o.claves.higherKey(cursor) != null &&
-                    opacidadTramoObjeto(o.capa) > 0 && !o.imagen.isRecycled
-            }
-            if (interpolando) lienzo.invalidate()
-            if (escenas != null || interpolando) lienzo.postOnAnimation(this)
-            else {
-                // Redondear al siguiente milisegundo, no despertarse antes de la frontera.
-                val siguiente = inicioReproduccion + ((paso + 1) * 1000L + fps - 1L) / fps
-                principal.postDelayed(this, (siguiente - SystemClock.uptimeMillis()).coerceAtLeast(1L))
-            }
+            // Ambos tipos de animación cambian en la misma frontera de fotograma.
+            val siguiente = inicioReproduccion + ((paso + 1) * 1000L + fps - 1L) / fps
+            principal.postDelayed(this, (siguiente - SystemClock.uptimeMillis()).coerceAtLeast(1L))
         }
     }
     private fun pausar() {
@@ -4410,7 +4120,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     // Solo descartar vistas derivadas; nunca los dibujos ni las miniaturas persistentes.
     fun liberarVistasReproduccion() {
         if (enReproduccion) return
-        descartarEscenasPreparadas()
         limpiarCebolla()
         for (i in vistasHD.indices) vistasHD[i] = null
         pausaVistasHDHasta = SystemClock.uptimeMillis() + 3000L
@@ -4429,16 +4138,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         if (datosPendientes) principal.postDelayed(guardarEnReposo, 650L)
     }
 
-    private fun descartarEscenasPreparadas() {
-        principal.removeCallbacks(prepararPlayEnReposo)
-        principal.removeCallbacks(prepararPlayContinuo)
-        preparacionPlay = null
-        escenasPreparadas = null
-        preparacionEnReposoFallida = null
-    }
-
     fun desconectar() {
-        descartarEscenasPreparadas()
         motorAudio.desconectar()
         exportacionVideo?.set(true)
         // Android está recorriendo los hijos del contenedor en onDetachedFromWindow.
@@ -4472,8 +4172,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         (desplazador as? TiraDeslizableTiempoBract)?.let {
             it.alTocar = null; it.alDesplazar = null; it.alGestoVertical = null
         }
-        scrollCapas?.removeCallbacks(avanzarArrastreCapa)
-        arrastreCapa = null; sobreCapas = false; destinoCapa = -1; tocandoCapas = false
+        arrastreCapa = null; sobreCapas = false
         editor.previsualizarOpacidadCapa(-1, null)
         navegando = false; confirmacionDirecta = false; candidato = -1
         desplazamientoUsuario = false; centrando = false
@@ -4489,7 +4188,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         vistaPendiente = true
         panelCapas = null; ventanaTiempo = null; capasDesplegadas = false
         tiraCapas = null; scrollCapas = null; etiquetaCapas = null
-        eliminarCapa = null; capaAnterior = null; capaSiguiente = null; crearCapa = null; ajustesCapas = null
+        eliminarCapa = null; crearCapa = null; ajustesCapas = null
         tarjetasCapas.clear(); imagenesCapas.clear(); nombresCapas.clear()
         ojosCapas.clear(); candadosCapas.clear(); opacidadesCapas.clear(); porcentajesCapas.clear(); ajustandoOpacidad = false; botonesCebolla.clear()
         datosCapas = emptyList(); capasFotograma = -1
@@ -4729,8 +4428,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         // Si la reproducción preparaba otra pose, sus datos originales ya están guardados.
         if (!editorDesplazado) capturarActual(altaCalidad = false, capturarMiniatura = false)
         val lista = JSONArray()
-        // El orden global se guarda en capas_animacion; cada dibujo conserva el ID de su capa.
-        for (datos in fotogramas) lista.put(datos)
+        for (i in fotogramas.indices) lista.put(destinoEditable(i))
         // Conservar las miniaturas persistentes existentes; las demás se regeneran al abrir.
         val mini = JSONArray()
         for (i in fotogramas.indices) mini.put(miniaturasDatos[i] ?: "")
@@ -4739,7 +4437,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             put("miniaturas", mini)
             put("movimientos", serializarMovimientos())
             put("huesos_v1",motorHuesos.json())
-            put("mallas_huesos_v1",motorHuesos.deformacion.json())
             motorAudio.guardarEn(this)
             put("tramos_objeto_v1",JSONArray().apply { tramosObjeto.values.forEach { put(it.json()) } })
             put("piel_cebolla", JSONObject().apply {
@@ -4753,10 +4450,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     }
     fun cargar(datos: JSONArray) {
         ultimoVideoExportado = null
-        descartarEscenasPreparadas()
         motorAudio.limpiarProyecto()
-        historialOrdenCapas.limpiar()
-        ordenActualPendiente = false
         limpiarCebolla(); capasCebolla.clear()
         cebollaGeneral = true
         cebollaAntes = 1; cebollaDespues = 1; cebollaAlphaAntes = 30; cebollaAlphaDespues = 20; cebollaColor = true
@@ -4787,9 +4481,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         cargarMovimientos(if (esAnimacion) objeto?.optJSONArray("movimientos") else null, nuevos.size)
         motorHuesos.cargar(if(esAnimacion) objeto?.optJSONArray("huesos_v1") else null,nuevos.size)
         for(h in motorHuesos.huesos.values) if(h.capa?.let { it !in movimientos.keys } == true) h.capa=null
-        motorHuesos.deformacion.cargar(if(esAnimacion) objeto?.optJSONArray("mallas_huesos_v1") else null,motorHuesos)
-        for(capa in motorHuesos.deformacion.capas()) if(capa !in movimientos.keys) motorHuesos.deformacion.quitar(capa)
-        motorHuesos.invalidar()
+        for(id in motorHuesos.deformacion.capas()) if(id !in movimientos) motorHuesos.deformacion.quitar(id)
         cargarTramosObjeto(if(esAnimacion) objeto?.optJSONArray("tramos_objeto_v1") else null,nuevos.size)
         if (esAnimacion) objeto?.optJSONObject("piel_cebolla")?.let { c ->
             cebollaGeneral = c.optBoolean("general", true)
@@ -4822,9 +4514,6 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         programarVistasPendientes(500L)
     }
 }
-
-
-
 
 
 

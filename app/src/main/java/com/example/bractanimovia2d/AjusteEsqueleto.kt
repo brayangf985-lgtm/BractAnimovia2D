@@ -32,7 +32,7 @@ internal class AjusteEsqueleto(private val motor: MotorHuesos, private val d: Fl
     }
     private fun seguro(g: List<HuesoBract>): Boolean {
         val ids = g.map { it.id }.toSet()
-        return g.isNotEmpty() && g.all { it.capa == null && !motor.deformacion.afecta(it.id) && !motor.ramaAnimada(it.id) &&
+        return g.isNotEmpty() && g.all { it.capa == null && !motor.ramaAnimada(it.id) &&
                 (it.padre == null || it.padre in ids) }
     }
     private fun limites(g: List<HuesoBract>): RectF {

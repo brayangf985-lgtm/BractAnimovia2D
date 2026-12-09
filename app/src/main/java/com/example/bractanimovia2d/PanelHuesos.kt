@@ -11,7 +11,6 @@ import kotlin.math.*
 internal class PanelHuesos(private val vista: View, private val tiempo: LineaTiempo) {
     private val motor get()=tiempo.motorHuesos
     private val ajuste by lazy { AjusteEsqueleto(motor,d) }
-    private var mostrarMalla=true
     private val p=Paint(Paint.ANTI_ALIAS_FLAG)
     private val labels=arrayOf("●","＋","▶","⚙","◆","⋯","☺")
     private var facial=false
@@ -30,6 +29,8 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
     private val puntos=FloatArray(4)
     private val inv=Matrix()
     private var abierto=false
+    private var mostrarMalla=false
+    fun mallaVisible():Boolean = mostrarMalla
     private var modo=0 // 0 seleccionar/rotar, 1 crear, 2 trasladar
     private var tipo=TipoHueso.CUERPO
     private var boton=-1
@@ -40,6 +41,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
     private var movido=false
     private var sobrePapelera=false
     private var recolocar=false
+    private var vinculoPendiente=false
     private var extremoAjuste=false
     private var ik=false
     private var coordinado=true
@@ -264,8 +266,6 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         if(lado()<15f*d) return
         if(abierto) {
             val n=tiempo.fotogramaObjetoActual()
-            // Guía de la malla bajo los huesos: muestra qué zona de la capa sigue al esqueleto.
-            if(mostrarMalla && !facial && !tiempo.enReproduccion) for(g in tiempo.mallasVisibles()) MotorDeformacion.dibujarGuia(c,g,m,d)
             p.strokeCap=Paint.Cap.ROUND
             for(h in motor.huesos.values) {
                 if(!visible(h) && !(facial && h.tipo==TipoHueso.CUERPO)) continue
@@ -336,45 +336,67 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         }
         return mejor
     }
-    /** Acciones de malla para la capa activa: vincular, sumar huesos nuevos o desvincular. */
-    private fun accionesMalla(): List<Pair<String,()->Unit>> {
-        val lista=ArrayList<Pair<String,()->Unit>>()
-        if(!tiempo.capaTieneMalla()) {
-            lista.add("Vincular capa al esqueleto (todo el cuerpo)" to { tiempo.vincularMalla(); Unit })
-        } else {
-            val nuevos=tiempo.huesosNuevosMalla()
-            if(nuevos>0) lista.add("Añadir huesos nuevos a esta capa ($nuevos)" to { tiempo.actualizarMalla(); Unit })
-            lista.add("Desvincular capa del esqueleto" to {
-                AlertDialog.Builder(vista.context).setMessage("¿Quitar el vínculo de esta capa con el esqueleto? El dibujo se conserva.")
-                    .setNegativeButton("Cancelar",null).setPositiveButton("Quitar"){_,_->tiempo.desvincularMalla()}.show()
-                Unit
+    private fun confirmarDesvincularMalla() {
+        if(!tiempo.capaTieneMalla()) { aviso("Selecciona una capa con malla vinculada"); return }
+        AlertDialog.Builder(vista.context)
+            .setMessage("¿Quitar la malla y el movimiento asociado de esta capa? El dibujo se conserva.")
+            .setNegativeButton("Cancelar",null)
+            .setPositiveButton("Desvincular"){_,_->tiempo.desvincularMalla(); vista.invalidate()}.show()
+    }
+    private fun controlesDeformacion() {
+        val contexto=vista.context
+        val panel=android.widget.LinearLayout(contexto).apply {
+            orientation=android.widget.LinearLayout.VERTICAL
+            setPadding(24,8,24,8)
+        }
+        fun control(nombre:String, inicial:Int, aplicar:(Int)->Unit) {
+            val etiqueta=android.widget.TextView(contexto)
+            etiqueta.text="$nombre: $inicial%"
+            panel.addView(etiqueta)
+            val barra=android.widget.SeekBar(contexto).apply { max=100; progress=inicial }
+            panel.addView(barra)
+            barra.setOnSeekBarChangeListener(object:android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s:android.widget.SeekBar,p:Int,usuario:Boolean) {
+                    etiqueta.text="$nombre: $p%"
+                    aplicar(p)
+                    vista.invalidate()
+                }
+                override fun onStartTrackingTouch(s:android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(s:android.widget.SeekBar) {}
             })
         }
-        if(tiempo.capasConMalla()>0) lista.add((if(mostrarMalla) "Ocultar malla" else "Mostrar malla") to { mostrarMalla=!mostrarMalla })
-        return lista
-    }
-    private fun tituloMalla(base:String):String {
-        val capas=tiempo.capasConMalla()
-        return base+(if(tiempo.capaTieneMalla()) " · capa vinculada" else "")+(if(capas>0) " · $capas con esqueleto" else "")
+        control("Suavidad",MotorDeformacion.suavidadControl){MotorDeformacion.suavidadControl=it}
+        control("Rigidez de influencia",MotorDeformacion.rigidezControl){MotorDeformacion.rigidezControl=it}
+        control("Alcance",MotorDeformacion.alcanceControl){MotorDeformacion.alcanceControl=it}
+        AlertDialog.Builder(contexto).setTitle("Deformación de malla").setView(panel)
+            .setNeutralButton("Restablecer"){_,_->
+                MotorDeformacion.suavidadControl=50
+                MotorDeformacion.rigidezControl=50
+                MotorDeformacion.alcanceControl=50
+                vista.invalidate()
+            }.setPositiveButton("Listo",null).show()
     }
     private fun opciones() {
         val h=motor.activo() ?: run {
-            val acciones=accionesMalla()+("Recuperar esqueleto" to { recuperacion() })
-            if(motor.huesos.isEmpty()) { recuperacion(); return }
-            AlertDialog.Builder(vista.context).setTitle(tituloMalla("Esqueleto")).setItems(acciones.map { it.first }.toTypedArray()){_,i ->
-                if(tiempo.huesosEditables()) acciones[i].second()
+            AlertDialog.Builder(vista.context).setTitle("Esqueleto").setItems(arrayOf("Crear malla y vincular", if(mostrarMalla) "Ocultar malla" else "Mostrar malla", "Desvincular malla", "Recuperar esqueleto", "Ajustar esqueleto", "Control de deformación")){_,i ->
+                when(i) {
+                    0 -> if(tiempo.vincularMalla()) mostrarMalla=true
+                    1 -> mostrarMalla=!mostrarMalla
+                    2 -> confirmarDesvincularMalla()
+                    3 -> recuperacion()
+                    4 -> { modo=4; ajuste.reiniciar() }
+                    5 -> controlesDeformacion()
+                }
                 vista.invalidate()
             }.show()
             return
         }
-        val malla=if(h.tipo==TipoHueso.CUERPO) accionesMalla() else emptyList()
         val acciones=arrayOf(
-            if(h.capa==null) "Vincular capa solo a este hueso" else "Desvincular capa",
+            if(h.capa==null) "Vincular a un solo hueso (sin malla)" else "Desvincular del hueso",
             if(h.padre==null) "Conectar hueso" else "Desconectar hueso",
-            "Eliminar hueso","Restablecer pose del hueso","Recuperar esqueleto")+malla.map { it.first }
-        AlertDialog.Builder(vista.context).setTitle(tituloMalla(nombre(h))).setItems(acciones){_,i ->
+            "Eliminar hueso","Restablecer pose del hueso","Recuperar esqueleto", "Crear malla y vincular", if(mostrarMalla) "Ocultar malla" else "Mostrar malla", "Desvincular malla", "Ajustar esqueleto", "Control de deformación")
+        AlertDialog.Builder(vista.context).setTitle(nombre(h)+(if(tiempo.capaTieneMalla()) " · Malla vinculada" else "")).setItems(acciones){_,i ->
             if(!tiempo.huesosEditables() || motor.activo()?.id!=h.id) return@setItems
-            if(i>=5) { malla[i-5].second(); vista.invalidate(); return@setItems }
             when(i) {
                 0->if(h.capa==null) tiempo.vincularHueso() else
                     AlertDialog.Builder(vista.context).setMessage("Quitar vínculo y movimiento de esta capa? El dibujo se conserva.")
@@ -393,6 +415,11 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                 2->eliminarSeleccionado()
                 3->tiempo.guardarHueso(EstadoHueso())
                 4->recuperacion()
+                5->{ if(tiempo.vincularMalla()) mostrarMalla=true }
+                6->mostrarMalla=!mostrarMalla
+                7->confirmarDesvincularMalla()
+                8->{modo=4; ajuste.reiniciar()}
+                9->controlesDeformacion()
             }
             vista.invalidate()
         }.show()
@@ -451,16 +478,20 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                     tiempo.guardarHueso(inicial.copy(apertura=(barra.progress+5)/100f))
             }.show()
     }
-    private fun crearHumano(perfil:Int=0) {
+    private fun elegirTamano(perfil:Int=0) {
+        AlertDialog.Builder(vista.context).setTitle("Tamaño del personaje")
+            .setItems(arrayOf("Pequeño","Mediano","Grande")){_,i -> crearHumano(perfil,floatArrayOf(.42f,.62f,.80f)[i]) }.show()
+    }
+    private fun crearHumano(perfil:Int=0, escala:Float=.62f) {
         if(!tiempo.huesosEditables()) return
         val (ancho,alto)=tiempo.dimensionesEsqueleto()
-        val h=minOf(alto*.70f,ancho*1.25f)
+        val h=minOf(alto*escala,ancho*1.25f)
         val w=h*.72f
         if(motor.huesos.size+20>64) aviso("Límite de 64 huesos. Elimina un esqueleto antes de añadir otro.")
-        else if(PlantillaEsqueleto.crear(motor,(ancho-w)/2f,(alto-h)/2f,w,h,perfil)) {
-            modo=4; ajuste.reiniciar(); coordinado=true; facial=false
+        else if(PlantillaEsqueleto.crear(motor,(ancho-w)/2f,(alto-h)/2f,w,h)) {
+            modo=4; ajuste.reiniciar(); coordinado=true; facial=false; vinculoPendiente=true
             tiempo.cambioHuesos(visual=false); tiempo.seleccionHuesoActualizada()
-            aviso("Esqueleto creado. Ajusta su tamaño y huesos antes de vincular o animar.")
+            aviso("Ajusta las articulaciones. Al elegir Animar se vinculará la capa seleccionada.")
         } else aviso("No se pudo crear el esqueleto")
         vista.invalidate()
     }
@@ -485,10 +516,10 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                         }
                         if(!tiempo.huesosEditables()) return@setItems
                         if(j==0) {
-                            crearHumano()
+                            elegirTamano()
                         } else if(j==4) {
                             AlertDialog.Builder(vista.context).setTitle("Orientación del esqueleto")
-                                .setItems(arrayOf("Perfil izquierdo","Perfil derecho")){_,k->crearHumano(if(k==0) -1 else 1)}.show()
+                                .setItems(arrayOf("Perfil izquierdo","Perfil derecho")){_,k->elegirTamano(if(k==0) -1 else 1)}.show()
                         } else {
                             modo=if(j==1) 4 else 1
                             if(j==1) ajuste.reiniciar()
@@ -504,10 +535,15 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
             2->{
                 AlertDialog.Builder(vista.context).setTitle("Movimiento")
                     .setSingleChoiceItems(arrayOf("Coordinado · cuerpo y apoyos","Independiente · giro de huesos"),if(coordinado) 0 else 1){ dialog,i ->
+                        if(vinculoPendiente) {
+                            if(!tiempo.vincularMalla()) { dialog.dismiss(); return@setSingleChoiceItems }
+                            mostrarMalla=true
+                            vinculoPendiente=false
+                        }
                         coordinado=i==0; modo=0; dialog.dismiss(); vista.invalidate()
                     }.setNegativeButton("Cerrar",null).show()
             }
-            3->{modo=4; ajuste.reiniciar(); aviso(if(facial) "Arrastra los extremos de las articulaciones" else "Arrastra el marco o toca un hueso")}
+            3->{modo=4; ajuste.reiniciar(); aviso(if(facial) "Arrastra una articulación" else "Arrastra el marco o toca un hueso")}
             4->tiempo.fijarPoseCompleta()
             5->opciones()
             6->menuRostro()
@@ -733,6 +769,3 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         return true
     }
 }
-
-
-
