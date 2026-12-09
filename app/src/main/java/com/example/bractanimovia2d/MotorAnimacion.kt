@@ -134,7 +134,8 @@ internal class TramoObjetoBract(val id: String, val capa: String, val nombre: St
 }
 
 /** Fuente inmutable compartida entre las posiciones vacías de una misma capa. */
-internal data class MovimientoCapaBract(val pose: PoseClaveBract, val fuente: Bitmap?)
+internal data class MovimientoCapaBract(val pose: PoseClaveBract, val fuente: Bitmap?,
+                                        val malla: PoseMallaRig? = null)
 
 /** Una capa preparada para Play, sin hornear la pose interpolada en sus píxeles. */
 internal data class CapaPlayBract(val id: String, val imagen: Bitmap?, val opacidad: Int,

@@ -1588,6 +1588,8 @@ internal class Lienzo(
         val bitmap = if (capa.trazos.isNotEmpty()) propio else movimiento.fuente?.takeUnless { it.isRecycled }
         val alpha = (opacidadCapa * movimiento.pose.opacidad * 255f / 10000f).roundToInt().coerceIn(0,255)
         if (alpha==0) return
+        val malla = movimiento.malla
+        if (malla != null) { dibujarCapaMalla(canvas,capa,malla,bitmap,propio != null,filtro,alpha,trazo); return }
         val estado=canvas.save()
         canvas.concat(matrizMovimiento(movimiento.pose))
         if (propio != null) canvas.concat(capa.transformacion.matriz())
@@ -1598,6 +1600,29 @@ internal class Lienzo(
         filtro.alpha=255
         trazo?.let { pintar(canvas,it) }
         canvas.restoreToCount(grupo); canvas.restoreToCount(estado)
+    }
+    /** Capa vinculada al esqueleto: el dibujo completo se deforma con los huesos. */
+    private fun dibujarCapaMalla(canvas: Canvas, capa: CapaDibujo, malla: PoseMallaRig, bitmap: Bitmap?, propio: Boolean,
+                                 filtro: Paint, alpha: Int, trazo: Trazo?) {
+        val estado = canvas.save()
+        canvas.clipRect(area)
+        val grupo = if (trazo != null && (trazo.borrar || alpha < 255)) canvas.saveLayerAlpha(area,alpha) else canvas.save()
+        filtro.alpha = if (trazo != null) 255 else alpha
+        val base = if (propio) capa.transformacion.matriz().takeUnless { it.isIdentity } else null
+        bitmap?.let { MotorDeformacion.dibujar(canvas,it,area,filtro,malla,base) }
+        filtro.alpha = 255
+        // El trazo en curso se guarda sin deformar; se muestra deformado bajo el dedo.
+        trazo?.let { pintar(canvas, if (malla.identidad) it else trazoDeformado(it,malla)) }
+        canvas.restoreToCount(grupo); canvas.restoreToCount(estado)
+    }
+    private val puntoMalla = FloatArray(2)
+    private fun trazoDeformado(t: Trazo, malla: PoseMallaRig): Trazo {
+        val copia = Trazo(t.color,t.grosor,t.opacidad,t.borrar,t.tipo,t.pincel,t.relleno)
+        for (p in t.puntos) {
+            MotorDeformacion.deformar(malla,p.x,p.y,puntoMalla)
+            copia.agregar(puntoMalla[0],puntoMalla[1])
+        }
+        return copia
     }
     private fun capasEnOrden(doc: CapasDibujo, orden: List<String>): List<CapaDibujo> {
         if (orden.isEmpty()) return doc.capas
@@ -1616,7 +1641,8 @@ internal class Lienzo(
             val opacidadCapa = if (provisional?.first === capa) provisional.second else capa.opacidad
             if (!capa.visible || opacidadCapa == 0) continue
             val movimiento = movimientos[capa.id]
-            if (movimiento != null && (movimiento.pose != PoseClaveBract() || capa.trazos.isEmpty())) {
+            if (movimiento != null && (movimiento.pose != PoseClaveBract() || capa.trazos.isEmpty() ||
+                        movimiento.malla?.identidad == false)) {
                 dibujarCapaAnimada(canvas,capa,movimiento,filtro,opacidadCapa,
                     if(incluirTrazo && capa == documento.activa) actual else null)
                 despuesCapa?.invoke(capa.id)
@@ -1990,7 +2016,12 @@ internal class Lienzo(
     private var poseInversaEdicion: PoseClaveBract? = null
     private fun mapearDibujo(x: Float,y: Float): Boolean {
         mapear(x,y)
-        val pose = movimientosVisibles[capas.activa.id]?.pose ?: return dentro()
+        val movimiento = movimientosVisibles[capas.activa.id] ?: return dentro()
+        movimiento.malla?.let { malla ->
+            // Dibujar sobre una pose: el punto vuelve al dibujo vinculado.
+            if (!malla.identidad) { MotorDeformacion.invertirPunto(malla,punto[0],punto[1],punto); return dentro() }
+        }
+        val pose = movimiento.pose
         if (poseInversaEdicion != pose) {
             if (!matrizMovimiento(pose).invert(inversaMovimientoEdicion)) return false
             poseInversaEdicion = pose
@@ -2091,7 +2122,11 @@ internal class Lienzo(
             val movimiento=movimientosVisibles[capa.id]
             val propio=capa.bitmapSiExiste?.takeIf { capa.trazos.isNotEmpty() }
             val raster=if(movimiento!=null && capa.trazos.isEmpty()) movimiento.fuente else capa.bitmapSiExiste
-            if(movimiento!=null) {
+            val malla=movimiento?.malla?.takeUnless { it.identidad }
+            if(malla!=null) {
+                MotorDeformacion.invertirPunto(malla,local[0],local[1],local)
+                if(propio!=null) capa.transformacion.aLocal(local)
+            } else if(movimiento!=null) {
                 val inversa=Matrix()
                 if(!matrizMovimiento(movimiento.pose).invert(inversa)) continue
                 inversa.mapPoints(local)

@@ -562,6 +562,12 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             p.claves[p.origen] = PoseClaveBract()
             for (n in claves) if(n>=p.origen && n in fotogramas.indices) p.claves[n]=PoseClaveBract()
         }
+        for (capa in motorHuesos.deformacion.capas()) {
+            val p = movimientos[capa] ?: continue
+            p.claves.clear()
+            p.claves[p.origen] = PoseClaveBract()
+            for (n in motorHuesos.clavesMalla(capa)) if(n>=p.origen && n in fotogramas.indices) p.claves[n]=PoseClaveBract()
+        }
     }
     fun cambioHuesos(desde: Int = 0, hasta: Int = fotogramas.lastIndex, visual: Boolean = true) {
         if(!huesosEditables()) return
@@ -594,6 +600,55 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         h.capa=null; movimientos.remove(id); quitarFuentes(id)
         cambioHuesos()
     }
+    fun capaTieneMalla(): Boolean = idMovimiento()?.let { motorHuesos.vinculadoMalla(it) } == true
+    fun capasConMalla(): Int = motorHuesos.deformacion.capas().count { id -> pistas.any { it.optString("id") == id } }
+    fun huesosNuevosMalla(): Int = idMovimiento()?.let { motorHuesos.deformacion.nuevosDisponibles(motorHuesos,it).size } ?: 0
+    /**
+     * Vincula la capa activa al esqueleto completo: el dibujo se deforma con todos los huesos.
+     * Si ya estaba vinculada, solo suma los huesos nuevos sin rehacer nada.
+     */
+    fun vincularMalla(): Boolean {
+        if(!huesosEditables() || !listo()) return false
+        if(editor.preparandoRaster()) { aviso("Espera a que termine la preparación del dibujo"); return false }
+        val id=idMovimiento() ?: return false
+        if(motorHuesos.vinculadoMalla(id)) return actualizarMalla()
+        if(motorHuesos.huesos.values.none { it.tipo==TipoHueso.CUERPO }) { aviso("Crea primero un esqueleto"); return false }
+        if(motorHuesos.huesos.values.any { it.capa==id }) { aviso("Esta capa está vinculada a un solo hueso. Desvincúlala primero"); return false }
+        if(id in movimientos || tramosObjeto.values.any { it.capa==id }) {
+            aviso("Esta capa ya tiene otro movimiento. Usa una capa sin animación"); return false
+        }
+        return try {
+            if(!asegurarMovimiento()) return false
+            if(!motorHuesos.deformacion.vincular(motorHuesos,id,indice)) {
+                movimientos.remove(id); quitarFuentes(id); aviso("No se pudo vincular la capa"); return false
+            }
+            modoMovimiento=false; provisionalMovimiento=null
+            cambioHuesos()
+            aviso("Capa vinculada al esqueleto. Lo que dibujes en ella seguirá a los huesos")
+            true
+        } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para vincular"); false }
+        catch (_: Exception) { aviso("No se pudo vincular la capa"); false }
+    }
+    /** Suma al vínculo de la capa activa los huesos creados después; conserva la animación. */
+    fun actualizarMalla(): Boolean {
+        if(!huesosEditables()) return false
+        val id=idMovimiento() ?: return false
+        if(!motorHuesos.vinculadoMalla(id)) { aviso("Vincula primero la capa al esqueleto"); return false }
+        val n=motorHuesos.deformacion.agregarNuevos(motorHuesos,id)
+        if(n==0) { aviso("La capa ya usa todos los huesos del esqueleto"); return false }
+        cambioHuesos()
+        aviso(if(n==1) "1 hueso nuevo añadido a la capa" else "$n huesos nuevos añadidos a la capa")
+        return true
+    }
+    fun desvincularMalla() {
+        if(!huesosEditables()) return
+        val id=idMovimiento() ?: return
+        if(!motorHuesos.vinculadoMalla(id)) { aviso("Esta capa no está vinculada al esqueleto"); return }
+        motorHuesos.deformacion.quitar(id)
+        if(motorHuesos.huesos.values.none { it.capa==id }) { movimientos.remove(id); quitarFuentes(id) }
+        cambioHuesos()
+        aviso("Capa desvinculada. El dibujo se conserva")
+    }
     fun dimensionesEsqueleto():Pair<Int,Int> = editor.dimensionesVideo()
     fun eliminarHuesos(ids:Set<String>) {
         if(!huesosEditables() || ids.isEmpty()) return
@@ -602,6 +657,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             val capa=h.capa ?: continue
             h.capa=null; movimientos.remove(capa); quitarFuentes(capa)
         }
+        for(capa in motorHuesos.deformacion.quitarHuesos(ids)) { movimientos.remove(capa); quitarFuentes(capa) }
         if(motorHuesos.borrarIds(ids)) cambioHuesos()
     }
     fun seleccionHuesoActualizada() { actualizarBotonQuitarClaveObjeto() }
@@ -647,7 +703,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             if (pistas.none { it.optString("id") == id }) continue
             val pose = (if (provisional && n == indice) provisionalMovimiento?.takeIf { it.first == id }?.second else null)
                 ?: poseHueso(id,n,pista) ?: continue
-            resultado[id] = MovimientoCapaBract(pose, fuentesMovimiento[FuenteClave(id, pista.origenEn(n))])
+            resultado[id] = MovimientoCapaBract(pose, fuentesMovimiento[FuenteClave(id, pista.origenEn(n))], motorHuesos.malla(id,n))
         }
         return resultado
     }
@@ -1014,6 +1070,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         val ids = pistas.map { it.optString("id") }.toSet()
         tramosObjeto.entries.removeAll { it.value.capa !in ids }
         for (h in motorHuesos.huesos.values) if(h.capa?.let { it !in ids } == true) h.capa=null
+        for (capa in motorHuesos.deformacion.capas()) if (capa !in ids) motorHuesos.deformacion.quitar(capa)
         motorHuesos.invalidar()
         val borrar = movimientos.keys.filter { it !in ids }
         if (borrar.isEmpty()) return
@@ -3857,7 +3914,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
 
     private val prepararPlayEnReposo = object : Runnable {
         override fun run() {
-            if (panel == null || enReproduccion || !requiereCapasSeparadas() || !lienzo.isAttachedToWindow ||
+            if (panel == null || enReproduccion || !requiereCapasSeparadas() || !motorHuesos.deformacion.vacio() || !lienzo.isAttachedToWindow ||
                 lienzo.windowVisibility != View.VISIBLE) return
             if (cederPreparacionPlay() || hayFuentesPendientes()) {
                 principal.postDelayed(this, 350L)
@@ -3885,8 +3942,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     }
 
     private fun iniciarPlayContinuo(): Boolean {
+        // La vista suave compone capas con matrices; la malla se reproduce con fotogramas preparados.
         if (!formatoPistas || (movimientos.isEmpty() && !requiereCapasSeparadas()) ||
-            fuentesFallidas.isNotEmpty()) return false
+            fuentesFallidas.isNotEmpty() || !motorHuesos.deformacion.vacio()) return false
         val clave = clavePlay()
         val preparada = escenasPreparadas
         cursor = 0
@@ -4092,6 +4150,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             }
             antiguos=movimientos.mapValues { (_,p) -> PistaMovimiento(p.origen,p.curva,java.util.TreeMap(p.claves),java.util.TreeMap(p.tramos)) }
             rigExportacion.cargar(motorHuesos.json(),fotogramas.size)
+            rigExportacion.deformacion.cargar(motorHuesos.deformacion.json(),rigExportacion)
             fuentes=HashMap(fuentesMovimiento)
         } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para exportar"); return }
         catch (e: Exception) { aviso(e.message ?: "No se pudo preparar el video"); return }
@@ -4153,7 +4212,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
                             val n=(i.toLong()*fpsOrigen/fpsSalida).toInt().coerceIn(0,datos.lastIndex)
                             val tiempo=n.toFloat()
                             val poses=LinkedHashMap<String,MovimientoCapaBract>()
-                            for ((id,p) in antiguos) p.pose(tiempo)?.let { poses[id]=MovimientoCapaBract(rigExportacion.pose(id,n,dimensionesRig.first,dimensionesRig.second) ?: it,fuentes[FuenteClave(id,p.origenEn(n))]) }
+                            for ((id,p) in antiguos) p.pose(tiempo)?.let { poses[id]=MovimientoCapaBract(rigExportacion.pose(id,n,dimensionesRig.first,dimensionesRig.second) ?: it,fuentes[FuenteClave(id,p.origenEn(n))],rigExportacion.malla(id,n)) }
                             render.render(datos[n],b,poses,objetos,n,tiempo)
                         }, avance={ n -> if(n==total || n%maxOf(1,fpsSalida/4)==0) ui.post {
                             if(ventana.isShowing && !cancelado.get()) {
@@ -4670,6 +4729,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             put("miniaturas", mini)
             put("movimientos", serializarMovimientos())
             put("huesos_v1",motorHuesos.json())
+            put("mallas_huesos_v1",motorHuesos.deformacion.json())
             motorAudio.guardarEn(this)
             put("tramos_objeto_v1",JSONArray().apply { tramosObjeto.values.forEach { put(it.json()) } })
             put("piel_cebolla", JSONObject().apply {
@@ -4717,6 +4777,9 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         cargarMovimientos(if (esAnimacion) objeto?.optJSONArray("movimientos") else null, nuevos.size)
         motorHuesos.cargar(if(esAnimacion) objeto?.optJSONArray("huesos_v1") else null,nuevos.size)
         for(h in motorHuesos.huesos.values) if(h.capa?.let { it !in movimientos.keys } == true) h.capa=null
+        motorHuesos.deformacion.cargar(if(esAnimacion) objeto?.optJSONArray("mallas_huesos_v1") else null,motorHuesos)
+        for(capa in motorHuesos.deformacion.capas()) if(capa !in movimientos.keys) motorHuesos.deformacion.quitar(capa)
+        motorHuesos.invalidar()
         cargarTramosObjeto(if(esAnimacion) objeto?.optJSONArray("tramos_objeto_v1") else null,nuevos.size)
         if (esAnimacion) objeto?.optJSONObject("piel_cebolla")?.let { c ->
             cebollaGeneral = c.optBoolean("general", true)

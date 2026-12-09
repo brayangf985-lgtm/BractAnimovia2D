@@ -331,14 +331,44 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         }
         return mejor
     }
+    /** Acciones de malla para la capa activa: vincular, sumar huesos nuevos o desvincular. */
+    private fun accionesMalla(): List<Pair<String,()->Unit>> {
+        val lista=ArrayList<Pair<String,()->Unit>>()
+        if(!tiempo.capaTieneMalla()) {
+            lista.add("Vincular capa al esqueleto (todo el cuerpo)" to { tiempo.vincularMalla(); Unit })
+        } else {
+            val nuevos=tiempo.huesosNuevosMalla()
+            if(nuevos>0) lista.add("Añadir huesos nuevos a esta capa ($nuevos)" to { tiempo.actualizarMalla(); Unit })
+            lista.add("Desvincular capa del esqueleto" to {
+                AlertDialog.Builder(vista.context).setMessage("¿Quitar el vínculo de esta capa con el esqueleto? El dibujo se conserva.")
+                    .setNegativeButton("Cancelar",null).setPositiveButton("Quitar"){_,_->tiempo.desvincularMalla()}.show()
+                Unit
+            })
+        }
+        return lista
+    }
+    private fun tituloMalla(base:String):String {
+        val capas=tiempo.capasConMalla()
+        return base+(if(tiempo.capaTieneMalla()) " · capa vinculada" else "")+(if(capas>0) " · $capas con esqueleto" else "")
+    }
     private fun opciones() {
-        val h=motor.activo() ?: run { recuperacion(); return }
+        val h=motor.activo() ?: run {
+            val acciones=accionesMalla()+("Recuperar esqueleto" to { recuperacion() })
+            if(motor.huesos.isEmpty()) { recuperacion(); return }
+            AlertDialog.Builder(vista.context).setTitle(tituloMalla("Esqueleto")).setItems(acciones.map { it.first }.toTypedArray()){_,i ->
+                if(tiempo.huesosEditables()) acciones[i].second()
+                vista.invalidate()
+            }.show()
+            return
+        }
+        val malla=if(h.tipo==TipoHueso.CUERPO) accionesMalla() else emptyList()
         val acciones=arrayOf(
-            if(h.capa==null) "Vincular capa seleccionada" else "Desvincular capa",
+            if(h.capa==null) "Vincular capa solo a este hueso" else "Desvincular capa",
             if(h.padre==null) "Conectar hueso" else "Desconectar hueso",
-            "Eliminar hueso","Restablecer pose del hueso","Recuperar esqueleto")
-        AlertDialog.Builder(vista.context).setTitle(nombre(h)).setItems(acciones){_,i ->
+            "Eliminar hueso","Restablecer pose del hueso","Recuperar esqueleto")+malla.map { it.first }
+        AlertDialog.Builder(vista.context).setTitle(tituloMalla(nombre(h))).setItems(acciones){_,i ->
             if(!tiempo.huesosEditables() || motor.activo()?.id!=h.id) return@setItems
+            if(i>=5) { malla[i-5].second(); vista.invalidate(); return@setItems }
             when(i) {
                 0->if(h.capa==null) tiempo.vincularHueso() else
                     AlertDialog.Builder(vista.context).setMessage("Quitar vínculo y movimiento de esta capa? El dibujo se conserva.")
