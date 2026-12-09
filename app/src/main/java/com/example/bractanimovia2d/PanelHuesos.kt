@@ -10,6 +10,8 @@ import kotlin.math.*
 /** Superposición de edición, nunca forma parte del dibujo ni del MP4. */
 internal class PanelHuesos(private val vista: View, private val tiempo: LineaTiempo) {
     private val motor get()=tiempo.motorHuesos
+    private val ajuste by lazy { AjusteEsqueleto(motor,d) }
+    private var mostrarMalla=true
     private val p=Paint(Paint.ANTI_ALIAS_FLAG)
     private val labels=arrayOf("●","＋","▶","⚙","◆","⋯","☺")
     private var facial=false
@@ -262,6 +264,8 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         if(lado()<15f*d) return
         if(abierto) {
             val n=tiempo.fotogramaObjetoActual()
+            // Guía de la malla bajo los huesos: muestra qué zona de la capa sigue al esqueleto.
+            if(mostrarMalla && !facial && !tiempo.enReproduccion) for(g in tiempo.mallasVisibles()) MotorDeformacion.dibujarGuia(c,g,m,d)
             p.strokeCap=Paint.Cap.ROUND
             for(h in motor.huesos.values) {
                 if(!visible(h) && !(facial && h.tipo==TipoHueso.CUERPO)) continue
@@ -288,6 +292,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                     dibujarAnillo(c,puntos[2],puntos[3],3f*d,false)
                 }
             }
+            if(modo==4 && !facial) ajuste.dibujar(c,m)
             if(visibleBarra()) dibujarBarraPose(c)
             if(modo==0) {
                 for(h in motor.huesos.values) if(visible(h) && h.id!=motor.seleccionado) dibujarControl(c,h,m,n)
@@ -345,6 +350,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                 Unit
             })
         }
+        if(tiempo.capasConMalla()>0) lista.add((if(mostrarMalla) "Ocultar malla" else "Mostrar malla") to { mostrarMalla=!mostrarMalla })
         return lista
     }
     private fun tituloMalla(base:String):String {
@@ -452,9 +458,9 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         val w=h*.72f
         if(motor.huesos.size+20>64) aviso("Límite de 64 huesos. Elimina un esqueleto antes de añadir otro.")
         else if(PlantillaEsqueleto.crear(motor,(ancho-w)/2f,(alto-h)/2f,w,h,perfil)) {
-            modo=0; coordinado=true; facial=false
+            modo=4; ajuste.reiniciar(); coordinado=true; facial=false
             tiempo.cambioHuesos(visual=false); tiempo.seleccionHuesoActualizada()
-            aviso("Esqueleto creado. Ajusta sus articulaciones antes de animar.")
+            aviso("Esqueleto creado. Ajusta su tamaño y huesos antes de vincular o animar.")
         } else aviso("No se pudo crear el esqueleto")
         vista.invalidate()
     }
@@ -464,7 +470,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                 if(compacto()) {
                     abierto=true
                     AlertDialog.Builder(vista.context).setTitle("Huesos")
-                        .setItems(arrayOf("Crear control","Animar con círculos","Ajustar articulaciones","Registrar clave","Vínculos y opciones",if(facial) "Opciones del rostro" else "Mostrar rostro","Cerrar huesos")){_,j ->
+                        .setItems(arrayOf("Crear control","Animar con círculos","Ajustar tamaño y huesos","Registrar clave","Vínculos y opciones",if(facial) "Opciones del rostro" else "Mostrar rostro","Cerrar huesos")){_,j ->
                             if(j==6){abierto=false;modo=0;tiempo.previsualizarHueso(null);motor.seleccionado=null;tiempo.seleccionHuesoActualizada()} else pulsar(j+1)
                             vista.invalidate()
                         }.show()
@@ -472,7 +478,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
             }
             1->if(!facial) {
                 AlertDialog.Builder(vista.context).setTitle("Crear o preparar")
-                    .setItems(arrayOf("Esqueleto humano","Ajustar articulaciones","Hueso independiente","Completar pies del esqueleto","Esqueleto de perfil")){_,j->
+                    .setItems(arrayOf("Esqueleto humano","Ajustar tamaño y huesos","Hueso independiente","Completar pies del esqueleto","Esqueleto de perfil")){_,j->
                         if(j==3) {
                             if(motor.completarPies()) { tiempo.cambioHuesos(visual=false); aviso("Pies añadidos") } else aviso("No hay piernas sin pies o se alcanzó el límite")
                             modo=0; vista.invalidate(); return@setItems
@@ -485,8 +491,9 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                                 .setItems(arrayOf("Perfil izquierdo","Perfil derecho")){_,k->crearHumano(if(k==0) -1 else 1)}.show()
                         } else {
                             modo=if(j==1) 4 else 1
+                            if(j==1) ajuste.reiniciar()
                             tipo=TipoHueso.CUERPO
-                            aviso(if(j==1) "Arrastra una articulación" else "Arrastra para crear un hueso")
+                            aviso(if(j==1) "Arrastra el marco o toca un hueso" else "Arrastra para crear un hueso")
                         }
                         vista.invalidate()
                     }.show()
@@ -500,14 +507,24 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                         coordinado=i==0; modo=0; dialog.dismiss(); vista.invalidate()
                     }.setNegativeButton("Cerrar",null).show()
             }
-            3->{modo=4; aviso("Arrastra los extremos de las articulaciones")}
+            3->{modo=4; ajuste.reiniciar(); aviso(if(facial) "Arrastra los extremos de las articulaciones" else "Arrastra el marco o toca un hueso")}
             4->tiempo.fijarPoseCompleta()
             5->opciones()
             6->menuRostro()
         }
         vista.invalidate()
     }
+    private fun tocarAjuste(e:MotionEvent,m:Matrix):Boolean {
+        val resultado=ajuste.tocar(e,m,{ aviso(it) },{ tiempo.seleccionHuesoActualizada() },
+            { antes -> registrarUndo(antes); tiempo.cambioHuesos(visual=false) },
+            { modo=0 })
+        vista.parent?.requestDisallowInterceptTouchEvent(ajuste.ocupado)
+        vista.postInvalidateOnAnimation()
+        return resultado
+    }
     fun tocar(e:MotionEvent,m:Matrix):Boolean {
+        if(modo==4 && !facial && ajuste.ocupado && e.actionMasked!=MotionEvent.ACTION_DOWN)
+            return tocarAjuste(e,m)
         if(arrastrePose) {
             when(e.actionMasked) {
                 MotionEvent.ACTION_MOVE -> if(!toqueClave) destinoPose=framePose(e.x)
@@ -548,6 +565,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
             boton=-1
             for(i in 0 until if(abierto && !compacto()) 7 else 1) { rect(i); if(r.contains(e.x,e.y)){boton=i;inicioBoton=e.eventTime;return true} }
             if(!abierto || !tiempo.huesosEditables() || !m.invert(inv)) return false
+            if(modo==4 && !facial) return tocarAjuste(e,m)
             val n=tiempo.fotogramaObjetoActual()
             if(modo!=1 && modo!=3) {
                 val h=seleccionar(e.x,e.y,m,n) ?: return false
