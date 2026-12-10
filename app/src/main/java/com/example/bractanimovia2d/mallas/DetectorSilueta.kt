@@ -1,23 +1,42 @@
+
 package com.example.bractanimovia2d.mallas
 
 import android.graphics.Bitmap
 
 internal object DetectorSilueta {
-    // Marca cada celda que contiene al menos un píxel visible.
     fun detectar(b: Bitmap, nx: Int, ny: Int): BooleanArray {
         val w=b.width; val h=b.height
         val c=BooleanArray(nx*ny)
         if (!b.hasAlpha() || b.config == Bitmap.Config.HARDWARE) { c.fill(true); return c }
         val fila=IntArray(w)
+        val columnas=IntArray(w) { (it.toLong()*nx/w).toInt() }
         for(y in 0 until h) {
             b.getPixels(fila,0,w,0,y,w,1)
-            val j=(y.toLong()*ny/h).toInt()
-            for(x in 0 until w) if ((fila[x] ushr 24)!=0) c[j*nx+(x.toLong()*nx/w).toInt()]=true
+            val j=(y.toLong()*ny/h).toInt()*nx
+            for(x in 0 until w) if ((fila[x] ushr 24)!=0) c[j+columnas[x]]=true
         }
-        // Margen de una celda para conservar filtrado y bordes.
-        val salida=c.copyOf()
-        for(j in 0 until ny) for(i in 0 until nx) if(c[j*nx+i])
-            for(yy in maxOf(0,j-1)..minOf(ny-1,j+1)) for(xx in maxOf(0,i-1)..minOf(nx-1,i+1)) salida[yy*nx+xx]=true
-        return salida
+        return c
+    }
+    // Componentes de cuatro vecinos: no unir islas por una esquina.
+    fun componentes(c:BooleanArray,nx:Int,ny:Int):IntArray {
+        val ids=IntArray(c.size){-1}; val cola=IntArray(c.size)
+        var id=0
+        for(i in c.indices) {
+            if(!c[i] || ids[i]>=0) continue
+            var inicio=0; var fin=1; cola[0]=i; ids[i]=id
+            fun agregar(k:Int) { if(c[k] && ids[k]<0) { ids[k]=id; cola[fin++]=k } }
+            while(inicio<fin) {
+                val k=cola[inicio++]; val x=k%nx; val y=k/nx
+                if(x>0) agregar(k-1)
+                if(x+1<nx) agregar(k+1)
+                if(y>0) agregar(k-nx)
+                if(y+1<ny) agregar(k+nx)
+            }
+            id++
+        }
+        return ids
     }
 }
+
+
+
