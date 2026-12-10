@@ -1,5 +1,5 @@
 package com.example.bractanimovia2d
-
+import com.example.bractanimovia2d.mallas.VinculacionRigida
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -569,23 +569,36 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     fun vincularHueso() {
         if(!huesosEditables() || !listo()) return
         if(editor.preparandoRaster()) { aviso("Espera a que termine la preparación del dibujo"); return }
-        val h=motorHuesos.activo() ?: return
-        val id=idMovimiento() ?: return
+        capturarActual(false,false)
+        val h=motorHuesos.activo() ?: run { aviso("Selecciona un hueso"); return }
+        val id=idMovimiento() ?: run { aviso("Selecciona una capa"); return }
         if(h.capa==id) { aviso("La capa ya está vinculada"); return }
-        if((motorHuesos.clavesJerarquia(h.id).isNotEmpty() && (indice!=0 || !motorHuesos.reposoJerarquia(h.id))) || h.capa!=null || id in movimientos || ligadoHueso(id) ||
-            tramosObjeto.values.any { it.capa==id }) {
+        if((motorHuesos.clavesJerarquia(h.id).isNotEmpty() && (indice!=0 || !motorHuesos.reposoJerarquia(h.id))) || !VinculacionRigida.disponible(h.capa!=null, id in movimientos, ligadoHueso(id),
+                tramosObjeto.values.any { it.capa==id })) {
             aviso("Vincula una capa sin movimiento previo antes de animar"); return
         }
         try {
             if(!asegurarMovimiento()) return
             h.capa=id; modoMovimiento=false; provisionalMovimiento=null
             cambioHuesos()
+            mostrarMovimientoActual()
             aviso("Capa vinculada al hueso")
         } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para vincular") }
         catch (_: Exception) { aviso("No se pudo vincular la capa") }
     }
-    fun capaTieneMalla():Boolean = idMovimiento()?.let { motorHuesos.deformacion.contiene(it) }==true
+    fun capaTieneMalla():Boolean = idMovimiento()?.let { motorHuesos.deformacion.tieneMalla(it) }==true
+    fun capaTieneEsqueleto():Boolean = idMovimiento()?.let { motorHuesos.deformacion.contiene(it) }==true
+    fun vincularEsqueleto():Boolean = vincularRigCompleto(false)
     fun vincularMalla():Boolean {
+        if(!huesosEditables() || !listo()) return false
+        val id=idMovimiento() ?: return false
+        if(!motorHuesos.deformacion.contiene(id)) { aviso("Vincula primero el esqueleto completo"); return false }
+        motorHuesos.deformacion.activarMalla(id,true)
+        cambioHuesos(); mostrarMovimientoActual()
+        aviso("Malla activada")
+        return true
+    }
+    private fun vincularRigCompleto(activar:Boolean):Boolean {
         if(!listo() || !huesosEditables()) { aviso("Termina la reproducción o edición antes de vincular"); return false }
         try {
             // Sincronizar primero: al importar o dibujar se puede haber creado otra pista.
@@ -594,7 +607,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             if(motorHuesos.deformacion.contiene(id)) {
                 editor.mostrarVistaFotograma(null)
                 mostrarMovimientoActual()
-                aviso("Malla activa; selecciona otra capa para vincular más dibujos")
+                aviso("La capa ya está vinculada al esqueleto")
                 return true
             }
             var h=motorHuesos.activo()?.takeIf { it.tipo==TipoHueso.CUERPO }
@@ -628,16 +641,21 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
             movimientos[id]=pista
             fuentesMovimiento[FuenteClave(id,indice)]=fuente
             fuentesFallidas.remove(FuenteClave(id,indice))
-            motorHuesos.deformacion.vincular(id,enlace)
+            motorHuesos.deformacion.vincular(id,enlace.copy(mallaActiva=activar))
             modoMovimiento=false; provisionalMovimiento=null
             cambioHuesos()
             mostrarMovimientoActual()
-            aviso("Malla vinculada: "+enlace.huesos.size+" huesos")
+            aviso("Esqueleto vinculado: "+enlace.huesos.size+" huesos")
             return true
         } catch (_: OutOfMemoryError) { aviso("Memoria insuficiente para la malla"); return false }
         catch (e: Exception) { aviso("No se pudo vincular: "+(e.message ?: "error de preparación")); return false }
     }
     fun desvincularMalla() {
+        if(!huesosEditables()) return
+        val id=idMovimiento() ?: return
+        if(motorHuesos.deformacion.activarMalla(id,false)) { cambioHuesos(); mostrarMovimientoActual() }
+    }
+    fun desvincularEsqueleto() {
         if(!huesosEditables()) return
         val id=idMovimiento() ?: return
         if(!motorHuesos.deformacion.contiene(id)) { aviso("La capa no tiene malla"); return }
@@ -4514,10 +4532,3 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
         programarVistasPendientes(500L)
     }
 }
-
-
-
-
-
-
-

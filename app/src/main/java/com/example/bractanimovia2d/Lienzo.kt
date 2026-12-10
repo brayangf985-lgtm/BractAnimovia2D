@@ -1592,7 +1592,7 @@ internal class Lienzo(
         val alpha = (opacidadCapa * movimiento.pose.opacidad * 255f / 10000f).roundToInt().coerceIn(0,255)
         if (alpha==0) return
         val estado=canvas.save()
-        if(malla!=null) {
+        if(malla!=null && !(trazo!=null && malla.enReposo())) {
             canvas.clipRect(area); filtro.alpha=alpha
             bitmap?.let { MotorDeformacion.dibujar(canvas,it,area,filtro,malla,if(propio!=null) capa.transformacion.matriz() else null) }
             filtro.alpha=255; canvas.restoreToCount(estado); return
@@ -1731,7 +1731,7 @@ internal class Lienzo(
             val recorte=android.graphics.Path().apply { addRect(area,android.graphics.Path.Direction.CW); transform(matriz) }
             canvas.clipPath(recorte)
             MotorDeformacion.dibujarGuia(canvas,area,pose,
-                if(capa.trazos.isNotEmpty()) capa.transformacion.matriz() else null,matriz,limites)
+                if(capa.trazos.isNotEmpty()) capa.transformacion.matriz() else null,matriz,limites,b)
         } finally { canvas.restoreToCount(estado) }
     }
     override fun onDraw(canvas: Canvas) {
@@ -2659,7 +2659,10 @@ internal class Lienzo(
     // Copiar los trazos de la fuente una sola vez si el fotograma heredado va a editarse.
     // No cambiar el fotograma de origen; la transformación de movimiento sigue aparte.
     override fun prepararDibujoMovimiento(): Boolean {
-        if(movimientosVisibles.mallaRig(capas.activa.id)!=null) { aviso("Para añadir dibujos usa otra capa y vincúlala al esqueleto"); return false }
+        val rigEdicion = movimientosVisibles.mallaRig(capas.activa.id)
+        if(rigEdicion != null && !rigEdicion.enReposo()) {
+            aviso("Ve a una pose de reposo para dibujar o borrar sin perder la animación"); return false
+        }
         if (!puedeDibujar()) return false
         val capa = capas.activa
         val movimiento = movimientosVisibles[capa.id] ?: return true
@@ -3473,7 +3476,7 @@ internal class Lienzo(
     override fun bytesFuenteMovimiento(): Long = ancho.toLong()*alto.toLong()*4L
     override fun capturarFuenteMalla(posicion:Int):Bitmap? {
         val capa=capas.capas.getOrNull(posicion) ?: return null
-        if(capa.trazos.isEmpty() || capa.bitmapSiExiste?.isRecycled != false) return null
+        if(capa.trazos.isEmpty() && capa.bitmapSiExiste?.isRecycled != false) return null
         return capturarFuenteMovimiento(posicion)
     }
     override fun capturarFuenteMovimiento(posicion: Int): Bitmap? {

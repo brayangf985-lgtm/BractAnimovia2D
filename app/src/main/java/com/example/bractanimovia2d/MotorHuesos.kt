@@ -67,9 +67,10 @@ internal class MotorHuesos {
     fun restaurarEdicion(antes:Map<String,HuesoBract>, despues:Map<String,HuesoBract>):Boolean {
         if(huesos != despues || antes.keys != despues.keys ||
             antes.any { (id,h) -> h.capa != despues[id]?.capa || h.padre != despues[id]?.padre ||
-                    (deformacion.afecta(id) && despues[id]?.let { d -> h.x!=d.x || h.y!=d.y || h.finX!=d.finX || h.finY!=d.finY }==true) }) return false
+                    (!deformacion.permiteAjuste(setOf(id)) && despues[id]?.let { d -> h.x!=d.x || h.y!=d.y || h.finX!=d.finX || h.finY!=d.finY }==true) }) return false
         huesos.clear()
         for((id,h) in antes) huesos[id]=h.copy(claves=java.util.TreeMap(h.claves))
+        deformacion.actualizarReposo(this,antes.keys)
         previsualizar(null)
         return true
     }
@@ -121,14 +122,14 @@ internal class MotorHuesos {
     }
     fun ajustarArticulacion(id:String,fin:Boolean,dx:Float,dy:Float):Boolean {
         val h=huesos[id] ?: return false
-        if(deformacion.afecta(id) || ramaAnimada(id)) return false
+        if(!deformacion.permiteAjuste(setOf(id))) return false
         val px=if(fin) h.finX else h.x; val py=if(fin) h.finY else h.y
         val grupo=id.substringBefore(':')
         for (a in huesos.values.toList()) {
             if(a.id.substringBefore(':')!=grupo && a.id!=h.id && a.padre!=h.id && h.padre!=a.id) continue
             val inicio=hypot(a.x-px,a.y-py)<0.01f
             val extremo=hypot(a.finX-px,a.finY-py)<0.01f
-            if((inicio || extremo) && (deformacion.afecta(a.id) || ramaAnimada(a.id))) return false
+            if((inicio || extremo) && !deformacion.permiteAjuste(setOf(a.id))) return false
             if(inicio || extremo) {
                 val lx=a.finX-a.x+(if(extremo) dx else 0f)-(if(inicio) dx else 0f)
                 val ly=a.finY-a.y+(if(extremo) dy else 0f)-(if(inicio) dy else 0f)

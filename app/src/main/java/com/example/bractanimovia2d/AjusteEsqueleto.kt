@@ -32,8 +32,8 @@ internal class AjusteEsqueleto(private val motor: MotorHuesos, private val d: Fl
     }
     private fun seguro(g: List<HuesoBract>): Boolean {
         val ids = g.map { it.id }.toSet()
-        return g.isNotEmpty() && g.all { it.capa == null && !motor.ramaAnimada(it.id) &&
-                (it.padre == null || it.padre in ids) }
+        return g.isNotEmpty() && motor.deformacion.permiteAjuste(ids) && g.all {
+            it.padre == null || it.padre in ids }
     }
     private fun limites(g: List<HuesoBract>): RectF {
         val r = RectF(Float.MAX_VALUE,Float.MAX_VALUE,-Float.MAX_VALUE,-Float.MAX_VALUE)
@@ -124,7 +124,7 @@ internal class AjusteEsqueleto(private val motor: MotorHuesos, private val d: Fl
                     fin=hypot(e.x-b.x,e.y-b.y)<hypot(e.x-a.x,e.y-a.y)
                     hueso=h.id; control=9
                 }
-                if(!seguro(grupo())) { aviso("Ajusta antes de vincular capas o animar"); control=-1; return true }
+                if(!seguro(grupo())) { aviso("Este enlace requiere una vinculación en reposo para ajustar el esqueleto"); control=-1; return true }
                 original=motor.copiaEdicion()
             }
             MotionEvent.ACTION_MOVE,MotionEvent.ACTION_UP -> {
@@ -159,7 +159,11 @@ internal class AjusteEsqueleto(private val motor: MotorHuesos, private val d: Fl
                 }
                 if(e.actionMasked==MotionEvent.ACTION_UP) {
                     if(control==-2) { individual=false; salir() }
-                    if(cambio && antes!=null) guardar(antes)
+                    if(cambio && antes!=null) {
+                        val ids=grupo().map { it.id }.toSet()
+                        motor.deformacion.actualizarReposo(motor,ids)
+                        guardar(antes)
+                    }
                     original=null; ocupado=false
                 }
             }

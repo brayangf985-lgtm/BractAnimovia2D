@@ -336,10 +336,15 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         }
         return mejor
     }
+    private fun confirmarDesvincularEsqueleto() {
+        if(!tiempo.capaTieneEsqueleto()) { aviso("Selecciona una capa vinculada al esqueleto"); return }
+        AlertDialog.Builder(vista.context).setMessage("¿Quitar el vínculo completo de esta capa?")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Quitar"){_,_->tiempo.desvincularEsqueleto(); mostrarMalla=false; vista.invalidate()}.show()
+    }
     private fun confirmarDesvincularMalla() {
         if(!tiempo.capaTieneMalla()) { aviso("Selecciona una capa con malla vinculada"); return }
         AlertDialog.Builder(vista.context)
-            .setMessage("¿Quitar la malla y el movimiento asociado de esta capa? El dibujo se conserva.")
+            .setMessage("¿Desactivar la malla? Se conserva la vinculación al esqueleto y sus claves.")
             .setNegativeButton("Cancelar",null)
             .setPositiveButton("Desvincular"){_,_->tiempo.desvincularMalla(); vista.invalidate()}.show()
     }
@@ -378,7 +383,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
     }
     private fun opciones() {
         val h=motor.activo() ?: run {
-            AlertDialog.Builder(vista.context).setTitle("Esqueleto").setItems(arrayOf("Crear malla y vincular", if(mostrarMalla) "Ocultar malla" else "Mostrar malla", "Desvincular malla", "Recuperar esqueleto", "Ajustar esqueleto", "Control de deformación")){_,i ->
+            AlertDialog.Builder(vista.context).setTitle("Esqueleto").setItems(arrayOf("Crear y vincular malla", if(mostrarMalla) "Ocultar malla" else "Mostrar malla", "Desvincular malla", "Recuperar esqueleto", "Ajustar esqueleto", "Control de deformación", "Vincular esqueleto completo", "Desvincular esqueleto")){_,i ->
                 when(i) {
                     0 -> if(tiempo.vincularMalla()) mostrarMalla=true
                     1 -> mostrarMalla=!mostrarMalla
@@ -386,6 +391,8 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                     3 -> recuperacion()
                     4 -> { modo=4; ajuste.reiniciar() }
                     5 -> controlesDeformacion()
+                    6 -> tiempo.vincularEsqueleto()
+                    7 -> confirmarDesvincularEsqueleto()
                 }
                 vista.invalidate()
             }.show()
@@ -394,7 +401,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
         val acciones=arrayOf(
             if(h.capa==null) "Vincular a un solo hueso (sin malla)" else "Desvincular del hueso",
             if(h.padre==null) "Conectar hueso" else "Desconectar hueso",
-            "Eliminar hueso","Restablecer pose del hueso","Recuperar esqueleto", "Crear malla y vincular", if(mostrarMalla) "Ocultar malla" else "Mostrar malla", "Desvincular malla", "Ajustar esqueleto", "Control de deformación")
+            "Eliminar hueso","Restablecer pose del hueso","Recuperar esqueleto", "Crear y vincular malla", if(mostrarMalla) "Ocultar malla" else "Mostrar malla", "Desvincular malla", "Ajustar esqueleto", "Control de deformación", "Vincular esqueleto completo", "Desvincular esqueleto")
         AlertDialog.Builder(vista.context).setTitle(nombre(h)+(if(tiempo.capaTieneMalla()) " · Malla vinculada" else "")).setItems(acciones){_,i ->
             if(!tiempo.huesosEditables() || motor.activo()?.id!=h.id) return@setItems
             when(i) {
@@ -420,6 +427,8 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                 7->confirmarDesvincularMalla()
                 8->{modo=4; ajuste.reiniciar()}
                 9->controlesDeformacion()
+                10->tiempo.vincularEsqueleto()
+                11->confirmarDesvincularEsqueleto()
             }
             vista.invalidate()
         }.show()
@@ -536,9 +545,15 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
                 AlertDialog.Builder(vista.context).setTitle("Movimiento")
                     .setSingleChoiceItems(arrayOf("Coordinado · cuerpo y apoyos","Independiente · giro de huesos"),if(coordinado) 0 else 1){ dialog,i ->
                         if(vinculoPendiente) {
-                            if(!tiempo.vincularMalla()) { dialog.dismiss(); return@setSingleChoiceItems }
-                            mostrarMalla=true
-                            vinculoPendiente=false
+                            dialog.dismiss()
+                            AlertDialog.Builder(vista.context).setTitle("Vinculación del personaje")
+                                .setItems(arrayOf("Vincular esqueleto completo", "Vincular partes manualmente")){_,op ->
+                                    if(op==0 && !tiempo.vincularEsqueleto()) return@setItems
+                                    mostrarMalla=false
+                                    vinculoPendiente=false
+                                    coordinado=i==0; modo=0; vista.invalidate()
+                                }.setNegativeButton("Cancelar",null).show()
+                            return@setSingleChoiceItems
                         }
                         coordinado=i==0; modo=0; dialog.dismiss(); vista.invalidate()
                     }.setNegativeButton("Cerrar",null).show()
@@ -552,7 +567,7 @@ internal class PanelHuesos(private val vista: View, private val tiempo: LineaTie
     }
     private fun tocarAjuste(e:MotionEvent,m:Matrix):Boolean {
         val resultado=ajuste.tocar(e,m,{ aviso(it) },{ tiempo.seleccionHuesoActualizada() },
-            { antes -> registrarUndo(antes); tiempo.cambioHuesos(visual=false) },
+            { antes -> registrarUndo(antes); tiempo.cambioHuesos(); tiempo.mostrarPoseEsqueleto() },
             { modo=0 })
         vista.parent?.requestDisallowInterceptTouchEvent(ajuste.ocupado)
         vista.postInvalidateOnAnimation()

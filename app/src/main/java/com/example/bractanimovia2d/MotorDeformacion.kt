@@ -1,3 +1,4 @@
+
 package com.example.bractanimovia2d
 
 import android.graphics.Bitmap
@@ -8,11 +9,17 @@ import android.graphics.RectF
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
+import com.example.bractanimovia2d.mallas.*
+import com.example.bractanimovia2d.mallas.RegionesInfluencia
 
 /** Datos de enlace independientes del raster y de las claves de animación. */
 internal data class InfluenciaRig(val id:String,val x:Float,val y:Float,val fx:Float,val fy:Float,val inversa:AfinHueso)
-internal data class EnlaceRig(val huesos:List<InfluenciaRig>)
-internal data class PoseMallaRig(val enlace:EnlaceRig,val matrices:List<AfinHueso>)
+internal data class EnlaceRig(val huesos:List<InfluenciaRig>, val mallaActiva:Boolean=true)
+internal data class PoseMallaRig(val enlace:EnlaceRig,val matrices:List<AfinHueso>) {
+    fun enReposo():Boolean = matrices.all { it.esIdentidadRig() }
+}
+private fun AfinHueso.esIdentidadRig():Boolean =
+    abs(a-1f)<0.0001f && abs(d-1f)<0.0001f && abs(b)<0.0001f && abs(c)<0.0001f && abs(tx)<0.01f && abs(ty)<0.01f
 
 /** Transporta las poses de malla sin cambiar el contrato de los motores antiguos. */
 internal class PosesMallaRig<V>(val valores:Map<String,V>,val mallas:Map<String,PoseMallaRig>): Map<String,V> by valores {
@@ -27,6 +34,12 @@ internal fun Map<String,*>.mallaRig(id:String):PoseMallaRig? = (this as? PosesMa
 internal class MotorDeformacion {
     private val enlaces=LinkedHashMap<String,EnlaceRig>()
     fun contiene(id:String)=id in enlaces
+    fun tieneMalla(id:String)=enlaces[id]?.mallaActiva==true
+    fun activarMalla(id:String, activa:Boolean):Boolean {
+        val e=enlaces[id] ?: return false
+        enlaces[id]=e.copy(mallaActiva=activa)
+        return true
+    }
     fun capas():Set<String> = enlaces.keys.toSet()
     fun idsInfluyentes(): Set<String> =
         enlaces.values.flatMap { enlace -> enlace.huesos.map { it.id } }.toSet()
@@ -46,13 +59,27 @@ internal class MotorDeformacion {
         }
         return if(lista.isEmpty()) null else EnlaceRig(lista)
     }
+    // Solo reajustar enlaces creados en reposo; no reinterpretar fuentes de una pose animada.
+    fun permiteAjuste(ids:Set<String>):Boolean = enlaces.values.all { e ->
+        e.huesos.none { it.id in ids } || e.huesos.all { it.inversa.esIdentidadRig() }
+    }
+    fun actualizarReposo(motor:MotorHuesos,ids:Set<String>) {
+        for((capa,e) in enlaces.toMap()) {
+            if(e.huesos.none { it.id in ids } || !e.huesos.all { it.inversa.esIdentidadRig() }) continue
+            enlaces[capa]=e.copy(huesos=e.huesos.map { i ->
+                val h=motor.huesos[i.id]
+                if(h==null) i else i.copy(x=h.x,y=h.y,fx=h.finX,fy=h.finY)
+            })
+        }
+    }
     fun vincular(capa:String,enlace:EnlaceRig) { enlaces[capa]=enlace }
     fun pose(capa:String,motor:MotorHuesos,n:Int):PoseMallaRig? {
         val e=enlaces[capa] ?: return null
-        return PoseMallaRig(e,e.huesos.map { motor.matriz(it.id,n).unir(it.inversa) })
+        val matrices=e.huesos.map { motor.matriz(it.id,n).unir(it.inversa) }
+        return PoseMallaRig(e,matrices)
     }
     fun json():JSONArray=JSONArray().apply {
-        for((capa,e) in enlaces) put(JSONObject().put("c",capa).put("h",JSONArray().apply {
+        for((capa,e) in enlaces) put(JSONObject().put("c",capa).put("mallaActiva",e.mallaActiva).put("h",JSONArray().apply {
             for(h in e.huesos) put(JSONObject().put("id",h.id).put("v",JSONArray().apply {
                 for(v in floatArrayOf(h.x,h.y,h.fx,h.fy,h.inversa.a,h.inversa.b,h.inversa.c,h.inversa.d,h.inversa.tx,h.inversa.ty)) put(v.toDouble())
             }))
@@ -75,7 +102,7 @@ internal class MotorDeformacion {
                 if(f.any { !it.isFinite() }) continue
                 lista.add(InfluenciaRig(id,f[0],f[1],f[2],f[3],AfinHueso(f[4],f[5],f[6],f[7],f[8],f[9])))
             }
-            if(capa.isNotBlank() && lista.isNotEmpty() && lista.size==hs.length()) enlaces[capa]=EnlaceRig(lista)
+            if(capa.isNotBlank() && lista.isNotEmpty() && lista.size==hs.length()) enlaces[capa]=EnlaceRig(lista,o.optBoolean("mallaActiva",true))
         }
     }
     companion object {
@@ -84,77 +111,116 @@ internal class MotorDeformacion {
         @Volatile var rigidezControl = 50
         @Volatile var alcanceControl = 50
 
-        private fun distancia(x:Float,y:Float,h:InfluenciaRig):Float {
-            val dx=h.fx-h.x; val dy=h.fy-h.y
-            val t=(((x-h.x)*dx+(y-h.y)*dy)/(dx*dx+dy*dy).coerceAtLeast(1f)).coerceIn(0f,1f)
-            val a=x-h.x-t*dx; val b=y-h.y-t*dy
-            return a*a+b*b
-        }
-        private fun vertices(area:RectF,pose:PoseMallaRig,base:Matrix?,nx:Int,ny:Int):FloatArray {
-            val v=FloatArray((nx+1)*(ny+1)*2)
-            var k=0
-            for(j in 0..ny) for(i in 0..nx) {
-                v[k++]=area.left+area.width()*i/nx
-                v[k++]=area.top+area.height()*j/ny
+        private data class Clave(val enlace:EnlaceRig,val area:List<Float>,val base:List<Float>,val suavidad:Int,val rigidez:Int,val alcance:Int,val generacion:Int)
+        private class Datos(val g:GeometriaMalla,val puntos:FloatArray,val pesos:FloatArray)
+        private data class Entrada(val bitmap:Bitmap,val clave:Clave,val datos:Datos)
+        private val cache=ArrayList<Entrada>()
+        // Solo redistribuye pesos del tren superior; conserva los pesos de pelvis y piernas.
+        private fun corregirSuperior(x:Float,y:Float,hs:List<InfluenciaRig>,
+                                     nombres:List<String>, distancias:FloatArray,pesos:FloatArray,inicio:Int,radio:Float) {
+            fun superior(n:String)=n=="Torso" || n=="Cuello" || n=="Cabeza" ||
+                    n.substringBefore(' ') in listOf("Hombro","Brazo","Antebrazo","Mano")
+            val candidatos=hs.indices.filter { superior(nombres[it]) }
+            val principal=hs.indices.minByOrNull { distancias[it] } ?: return
+            if(principal !in candidatos) return
+            val masa=candidatos.sumOf { pesos[inicio+it].toDouble() }.toFloat()
+            if(masa<=0f) return
+            val a=hs[principal]; val na=nombres[principal]
+            fun padre(n:String):String? = when(n) {
+                "Cabeza" -> "Cuello"
+                "Cuello" -> "Torso"
+                else -> when(n.substringBefore(' ')) {
+                    "Hombro" -> "Torso"
+                    "Brazo" -> "Hombro "+n.substringAfter(' ')
+                    "Antebrazo" -> "Brazo "+n.substringAfter(' ')
+                    "Mano" -> "Antebrazo "+n.substringAfter(' ')
+                    else -> null
+                }
             }
-            base?.mapPoints(v)
-            val hs=pose.enlace.huesos
-            // Radio proporcional al tamaño del esqueleto, no a un píxel fijo.
-            val escala=hs.map { hypot(it.fx-it.x,it.fy-it.y) }.filter { it>1f }.sorted()
-            val suavidad=(escala.getOrElse(escala.size/2){ 20f }*(.08f+.28f*suavidadControl/100f)).coerceAtLeast(2f)
-            val alcance=.25f+.8f*alcanceControl/100f
-            val exponente=.5f+rigidezControl/100f
-            val dist=FloatArray(hs.size)
+            var suma=0f
+            for(j in candidatos) {
+                val b=hs[j]; val nb=nombres[j]
+                val factor=if(j==principal) 1f else if(
+                    a.id.substringBefore(':')==b.id.substringBefore(':') &&
+                    (padre(na)==nb || padre(nb)==na)) {
+                    val hijo=if(padre(na)==nb) a else b
+                    val padreH=if(hijo===a) b else a
+                    val largo=minOf(hypot(hijo.fx-hijo.x,hijo.fy-hijo.y),
+                        hypot(padreH.fx-padreH.x,padreH.fy-padreH.y))
+                    val zona=minOf(radio,largo*.55f).coerceAtLeast(1f)
+                    val t=(1f-hypot(x-hijo.x,y-hijo.y)/zona).coerceIn(0f,1f)
+                    t*t*(3f-2f*t)
+                } else 0f
+                pesos[inicio+j]*=factor
+                suma+=pesos[inicio+j]
+            }
+            if(suma>0f) for(j in candidatos) pesos[inicio+j]*=masa/suma
+        }
+        private fun datos(b:Bitmap,area:RectF,pose:PoseMallaRig,base:Matrix?):Datos {
+            val m=FloatArray(9); (base ?: Matrix()).getValues(m)
+            val clave=Clave(pose.enlace,listOf(area.left,area.top,area.right,area.bottom),m.toList(),suavidadControl,rigidezControl,alcanceControl,b.generationId)
+            synchronized(cache) {
+                val i=cache.indexOfFirst { it.bitmap===b && it.clave==clave }
+                if(i>=0) { val e=cache.removeAt(i); cache.add(e); return e.datos }
+                val g=GeneradorMalla.crear(b,area,32,32)
+                val puntos=g.puntos.copyOf(); base?.mapPoints(puntos)
+                val hs=pose.enlace.huesos
+                val cantidad=hs.size
+                val nombres=hs.map { it.id.substringAfter(':', "") }
+                val pesos=FloatArray(puntos.size/2*cantidad)
+                val escala=hs.map { hypot(it.fx-it.x,it.fy-it.y) }.filter { it>1f }.sorted()
+                val paso=maxOf(area.width(),area.height())/32f
+                val radio=maxOf(paso*.85f, escala.getOrElse(escala.size/2){20f} *
+                        (if(pose.enlace.mallaActiva) (.10f+.18f*clave.suavidad/100f)*(.5f+clave.alcance/100f)/( .75f+clave.rigidez/100f) else .10f))
+                val distancias=FloatArray(cantidad)
+                for(k in puntos.indices step 2) {
+                    val x=puntos[k]; val y=puntos[k+1]
+                    var menor=Float.POSITIVE_INFINITY
+                    for(j in hs.indices) {
+                        val d=ControlPesos.distancia(x,y,hs[j])
+                        distancias[j]=d; menor=minOf(menor,d)
+                    }
+                    // Transicion continua: nunca cambiar de propietario por un corte duro.
+                    val inicio=k/2*cantidad
+                    var suma=0f
+                    for(j in hs.indices) {
+                        val t=(1f-(distancias[j]-menor)/radio).coerceIn(0f,1f)
+                        val w=t*t*(3f-2f*t)
+                        pesos[inicio+j]=w; suma+=w
+                    }
+                    if(suma>0f) for(j in hs.indices) pesos[inicio+j]/=suma
+                    corregirSuperior(x,y,hs,nombres,distancias,pesos,inicio,radio)
+                }
+                val d=Datos(g,puntos,pesos); cache.add(Entrada(b,clave,d)); while(cache.size>3) cache.removeAt(0); return d
+            }
+        }
+        private fun deformar(d:Datos,pose:PoseMallaRig):FloatArray {
+            val v=d.puntos.copyOf()
+            val cantidad=pose.matrices.size
             for(i in v.indices step 2) {
                 val x=v[i]; val y=v[i+1]
-                var menor=Float.POSITIVE_INFINITY
-                for(j in hs.indices) {
-                    dist[j]=sqrt(distancia(x,y,hs[j]))
-                    menor=minOf(menor,dist[j])
-                }
-                val radio=maxOf(suavidad,menor*alcance)
-                var sx=0f; var sy=0f; var suma=0f
-                for(j in hs.indices) {
-                    val t=(1f-(dist[j]-menor)/radio).coerceIn(0f,1f)
-                    if(t<=0f) continue
-                    val w=(t*t*(3f-2f*t)).pow(exponente)
+                var sx=0f; var sy=0f
+                val inicio=i/2*cantidad
+                for(j in 0 until cantidad) {
+                    val w=d.pesos[inicio+j]
+                    if(w<=0f) continue
                     val m=pose.matrices[j]
-                    sx+=m.x(x,y)*w; sy+=m.y(x,y)*w; suma+=w
+                    sx+=m.x(x,y)*w; sy+=m.y(x,y)*w
                 }
-                if(suma>0f && suma.isFinite()) { v[i]=sx/suma; v[i+1]=sy/suma }
+                v[i]=sx; v[i+1]=sy
             }
             return v
         }
-        fun dibujarGuia(c:Canvas,area:RectF,pose:PoseMallaRig,base:Matrix?,vista:Matrix,limites:RectF) {
-            val nx=64; val ny=64
-            val v=vertices(area,pose,base,nx,ny)
-            vista.mapPoints(v)
-            val p=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=0xB055DCCB.toInt(); strokeWidth=1.3f }
-            fun segmento(i:Int,j:Int,k:Int,l:Int) {
-                val x=area.left+area.width()*(i+k)/(2f*nx)
-                val y=area.top+area.height()*(j+l)/(2f*ny)
-                if(!limites.contains(x,y)) return
-                val a=2*(j*(nx+1)+i); val b=2*(l*(nx+1)+k)
-                c.drawLine(v[a],v[a+1],v[b],v[b+1],p)
-            }
-            for(j in 0..ny) for(i in 0..nx) {
-                if(i<nx) segmento(i,j,i+1,j)
-                if(j<ny) segmento(i,j,i,j+1)
-            }
+        fun dibujarGuia(c:Canvas,area:RectF,pose:PoseMallaRig,base:Matrix?,vista:Matrix,limites:RectF,b:Bitmap?=null) {
+            if(!pose.enlace.mallaActiva || b==null || b.isRecycled || pose.matrices.isEmpty()) return
+            val d=datos(b,area,pose,base); RenderMalla.guia(c,d.g,deformar(d,pose),vista)
         }
-        /** Malla acotada; influencia local continua, sin crear bitmaps adicionales. */
         fun dibujar(c:Canvas,b:Bitmap,area:RectF,p:Paint,pose:PoseMallaRig,base:Matrix?=null) {
-            if(pose.matrices.all { m -> abs(m.a-1f)<0.00001f && abs(m.d-1f)<0.00001f &&
-                        abs(m.b)<0.00001f && abs(m.c)<0.00001f && abs(m.tx)<0.001f && abs(m.ty)<0.001f }) {
-                val estado=c.save()
-                base?.let { c.concat(it) }
-                c.drawBitmap(b,null,area,p)
-                c.restoreToCount(estado)
-                return
+            if(b.isRecycled || pose.matrices.isEmpty()) return
+            if(pose.matrices.all { m -> abs(m.a-1f)<.00001f && abs(m.d-1f)<.00001f && abs(m.b)<.00001f && abs(m.c)<.00001f && abs(m.tx)<.001f && abs(m.ty)<.001f }) {
+                val estado=c.save(); base?.let { c.concat(it) }; c.drawBitmap(b,null,area,p); c.restoreToCount(estado); return
             }
-            val nx=64; val ny=64
-            val v=vertices(area,pose,base,nx,ny)
-            c.drawBitmapMesh(b,nx,ny,v,0,null,0,p)
+            val d=datos(b,area,pose,base); RenderMalla.dibujo(c,b,p,d.g,deformar(d,pose))
         }
     }
 }
