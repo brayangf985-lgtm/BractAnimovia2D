@@ -592,7 +592,7 @@ internal class LineaTiempo(private val lienzo: View, private val editor: EditorF
     fun vincularMalla():Boolean {
         if(!huesosEditables() || !listo()) return false
         val id=idMovimiento() ?: return false
-        if(!motorHuesos.deformacion.contiene(id)) { aviso("Vincula primero el esqueleto completo"); return false }
+        if(!motorHuesos.deformacion.contiene(id)) return vincularRigCompleto(true)
         motorHuesos.deformacion.activarMalla(id,true)
         cambioHuesos(); mostrarMovimientoActual()
         aviso("Malla activada")

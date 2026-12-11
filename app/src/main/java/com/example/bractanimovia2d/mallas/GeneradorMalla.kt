@@ -1,8 +1,3 @@
-
-
-
-
-
 package com.example.bractanimovia2d.mallas
 
 import android.graphics.Bitmap
@@ -14,8 +9,8 @@ internal class GeometriaMalla(val puntos:FloatArray,val uv:FloatArray,val indice
                               val libre:GeometriaMalla?=null)
 internal object GeneradorMalla {
     fun crear(b:Bitmap, area:RectF, nx:Int, ny:Int, segmentos:FloatArray?=null, base:Matrix?=null):GeometriaMalla {
-        val ocupadas=DetectorSilueta.detectar(b,nx,ny)
-        val ids=DetectorSilueta.componentes(ocupadas,nx,ny)
+        val silueta=MotorReconocimientoDibujo.reconocer(b,nx,ny)
+        val ids=silueta.componentes()
         val cantidad=(ids.maxOrNull() ?: -1)+1
         val elegidos=BooleanArray(cantidad){segmentos==null}
         if(segmentos!=null && cantidad>0) {
@@ -45,8 +40,9 @@ internal object GeneradorMalla {
         fun construir(activa:Boolean):GeometriaMalla {
             val puntos=ArrayList<Float>(); val uv=ArrayList<Float>(); val tris=ArrayList<Short>()
             val aristas=LinkedHashSet<Long>(); val mapa=HashMap<Long,Int>()
-            fun vert(x:Int,y:Int,id:Int):Int {
-                val k=(id.toLong() shl 32) or (y*(nx+1)+x).toLong()
+            fun vert(x:Int,y:Int,celda:Int):Int {
+                val grupo=silueta.grupoVertice(x,y,celda)
+                val k=(grupo.toLong() shl 32) or (y*(nx+1)+x).toLong()
                 return mapa.getOrPut(k) {
                     val i=puntos.size/2
                     puntos.add(area.left+area.width()*x/nx); puntos.add(area.top+area.height()*y/ny)
@@ -57,7 +53,8 @@ internal object GeneradorMalla {
             for(y in 0 until ny) for(x in 0 until nx) {
                 val id=ids[y*nx+x]
                 if(id<0 || elegidos[id]!=activa) continue
-                val a=vert(x,y,id); val b1=vert(x+1,y,id); val c=vert(x,y+1,id); val d=vert(x+1,y+1,id)
+                val celda=y*nx+x
+                val a=vert(x,y,celda); val b1=vert(x+1,y,celda); val c=vert(x,y+1,celda); val d=vert(x+1,y+1,celda)
                 val t=MotorTriangulacion.celda(a,b1,c,d,(x+y)%2==0)
                 for(i in t) tris.add(i.toShort())
                 if(activa) for(i in t.indices step 3) { arista(t[i],t[i+1]); arista(t[i+1],t[i+2]); arista(t[i+2],t[i]) }
@@ -71,6 +68,3 @@ internal object GeneradorMalla {
         return GeometriaMalla(g.puntos,g.uv,g.indices,g.aristas,libre)
     }
 }
-
-
-

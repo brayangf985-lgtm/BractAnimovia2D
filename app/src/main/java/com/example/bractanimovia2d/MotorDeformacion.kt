@@ -1,4 +1,4 @@
-  package com.example.bractanimovia2d
+package com.example.bractanimovia2d
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -345,6 +345,10 @@ internal class MotorDeformacion {
                         if(geo<menor) { menor=geo; principal=j }
                     }
                     if(!menor.isFinite()) principal=hs.indices.minByOrNull { ControlPesos.distancia(x,y,hs[it]) } ?: 0
+                    if(!pose.enlace.mallaActiva) {
+                        propietarios[i]=VinculacionEsqueleto.asignar(x,y,hs,geodesicas,i,pesos,i*cantidad,paso)
+                        continue
+                    }
                     propietarios[i]=principal
                     val inicio=i*cantidad
                     pesos[inicio+principal]=1f

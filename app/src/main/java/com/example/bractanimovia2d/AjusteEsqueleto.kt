@@ -1,3 +1,7 @@
+
+
+
+
 package com.example.bractanimovia2d
 
 import android.graphics.*
